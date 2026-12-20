@@ -1,0 +1,25 @@
+{
+  "name": "Talon",
+  "short_name": "Talon",
+  "description": "Golf GPS, live shot tracker, and post-round playback for Stockton and Lodi courses.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0D131A",
+  "theme_color": "#0D131A",
+  "icons": [
+    {
+      "src": "./talon-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./talon-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

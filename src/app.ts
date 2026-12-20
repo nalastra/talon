@@ -1,0 +1,4202 @@
+import {
+  courseAttribution,
+  getCourse,
+  getTee,
+  holeYardage,
+  loadCourses,
+  resolvePar,
+  selectedTeePoint,
+  teeDotColor,
+  teeShortName,
+} from "./courses";
+import {
+  bearingDeg,
+  destination,
+  detectLie,
+  formatYards,
+  lieLabel,
+  nearestPointOnPolygon,
+  playsLikeYards,
+  pointInPolygon,
+  suggestClub,
+  toLocalYards,
+  unitSuffix,
+  windRelativeLabel,
+  yardsBetween,
+} from "./geo";
+import { HoleMap, type TracerShot, type TracerState } from "./map/holeMap";
+import {
+  formatMb,
+  getCacheStatus,
+  onCacheStatus,
+  precacheCourses,
+  refreshCacheStatus,
+  registerServiceWorker,
+  type CacheStatus,
+} from "./offline";
+import {
+  buildRoundAnalytics,
+  findShot,
+  pluralize,
+  shotDistanceLabel,
+  shotProximityLabel,
+  signedSg,
+  type RoundAnalytics,
+} from "./roundAnalytics";
+import { buildSampleRound } from "./sample";
+import { benchmarkLabel, strokesGainedRound } from "./sg";
+import {
+  loadActiveRound,
+  loadPrefs,
+  loadRounds,
+  loadSettings,
+  saveActiveRound,
+  savePrefs,
+  saveRounds,
+  saveSettings,
+  type Prefs,
+} from "./state";
+import type {
+  CourseData,
+  GpsFix,
+  HoleScore,
+  LatLng,
+  Round,
+  Screen,
+  Settings,
+  SgBenchmark,
+  Shot,
+  WindReading,
+} from "./types";
+import { fetchWind, windArrow } from "./wind";
+
+const GEAR = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const FLAG = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 3v18" stroke="currentColor" stroke-width="2" fill="none"/><path d="M7 4h10l-2.2 3.4L17 11H7z" fill="currentColor"/></svg>`;
+const FLAG_GREEN = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><ellipse cx="12" cy="18" rx="8" ry="3" fill="#34D399"/><path d="M8 4v12" stroke="#ECFDF5" stroke-width="1.8"/><path d="M9 4.5h8l-1.8 2.8L17 10H9z" fill="#ECFDF5"/></svg>`;
+
+let courses: CourseData[] = [];
+let settings: Settings = loadSettings();
+let prefs: Prefs = loadPrefs();
+let rounds: Round[] = [];
+let active: Round | null = null;
+let screen: Screen = "setup";
+let cacheStatus: CacheStatus = getCacheStatus();
+let wind: WindReading | null = null;
+let gps: GpsFix | null = null;
+let gpsError = "";
+let gpsWatch: number | null = null;
+let lastFixAt = 0;
+let map: HoleMap | null = null;
+let player: LatLng | null = null;
+let target: LatLng | null = null;
+let pinOverride: LatLng | null = null;
+let approachTarget: LatLng | null = null;
+let roundSheet = false;
+let confirmDialog: {
+  title: string;
+  body: string;
+  action: string;
+  tone: "go" | "danger";
+  onConfirm: () => void;
+} | null = null;
+let greenNeedsFit = true;
+let toastTimer = 0;
+let clubPicker = false;
+let selectedShotId: string | null = null;
+let moveShotId: string | null = null;
+let shotAdjustSnap = false;
+let shotEditorOpen = false;
+let shotsHole = 1;
+let scoreTab: "front" | "back" | "all" = "front";
+let greenPutts: LatLng[] = [];
+let holePicker = false;
+let holeEdit = false;
+let placeShot = false;
+let placeFocus = false;
+let editReturn: "scorecard" | "playback" | "shots" | null = null;
+let playbackHole = 18;
+let playbackRound: Round | null = null;
+let replaySpeed = 1;
+let replayRaf = 0;
+let tracerOpen = false;
+let tracerHole = 1;
+let tracerShot = 0;
+let tracerT = 0;
+let tracerLanded = 0;
+let tracerPulse = 0;
+let tracerPhase: "fly" | "pause" | "zoom" | "reveal" | "badge" | "done" = "fly";
+let tracerZoom = 0;
+let tracerPlaying = false;
+let tracerPicker = false;
+let tracerRaf = 0;
+let tracerLast = 0;
+let tracerHold = 0;
+let tracerShots: TracerShot[] = [];
+let tracerEpoch = 0;
+let summarySheet: "fwy" | "gir" | "putts" | "drive" | "sg" | null = null;
+let singleShot: {
+  shotId: string;
+  hole: number;
+  returnSheet: "fwy" | "gir" | "putts" | "drive" | "sg" | null;
+  badge: string;
+  phase: "pre_flight" | "animating" | "held";
+  t: number;
+  beatMs: number;
+} | null = null;
+let singleShotRaf = 0;
+let singleShotBorn = 0;
+let builderHole = 1;
+let builderShots: LatLng[] = [];
+let holdTimer = 0;
+let holdStart = 0;
+
+const app = () => document.getElementById("app")!;
+
+function course(): CourseData {
+  return getCourse(courses, active?.courseId ?? prefs.courseId);
+}
+function tee() {
+  return getTee(course(), active?.teeId ?? prefs.teeId);
+}
+function holeData(n = active?.currentHole ?? 1) {
+  return course().holes[n - 1];
+}
+function currentPin(): LatLng {
+  const h = active?.holes[(active.currentHole ?? 1) - 1];
+  return pinOverride ?? h?.pin ?? holeData().pin;
+}
+function uid(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+function persist(): void {
+  saveSettings(settings);
+  savePrefs({ ...prefs, screen, playbackHole, playbackRoundId: playbackRound?.id ?? null });
+  saveActiveRound(active && !active.finishedAt ? active : null);
+  if (active) {
+    const idx = rounds.findIndex((round) => round.id === active!.id);
+    if (idx >= 0) rounds[idx] = active;
+  }
+  saveRounds(rounds);
+}
+
+function toast(msg: string): void {
+  document.querySelector(".toast")?.remove();
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.body.appendChild(el);
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.remove(), 2000);
+}
+
+function scoreToPar(round: Round, through = 18): number {
+  let diff = 0;
+  for (const h of round.holes) {
+    if (h.number > through) break;
+    if (!h.holed && h.shots.length === 0 && h.putts === 0) continue;
+    const strokes = holeStrokes(h);
+    if (strokes > 0) diff += strokes - h.par;
+  }
+  return diff;
+}
+
+function formatRel(n: number): string {
+  if (n === 0) return "E";
+  return n > 0 ? `+${n}` : `${n}`;
+}
+
+function holeStrokes(h: HoleScore): number {
+  const penalties = h.shots.reduce((a, s) => a + (s.penalty ?? 0), 0);
+  return h.shots.filter((s) => !s.putt).length + h.putts + penalties;
+}
+
+function teeSpot(h = holeData()): LatLng {
+  return selectedTeePoint(h, course().teeSets, active?.teeId ?? prefs.teeId);
+}
+
+
+function swingsOf(h: HoleScore): Shot[] {
+  return h.shots.filter((s) => !s.putt);
+}
+
+function renumberHole(h: HoleScore): void {
+  let n = 1;
+  for (const shot of swingsOf(h)) {
+    shot.index = n;
+    n += 1 + (shot.penalty ?? 0);
+  }
+  relinkShots(h);
+}
+
+function puttLanding(h: HoleScore): LatLng | null {
+  const firstPutt = h.shots.find((s) => s.putt);
+  if (firstPutt) return firstPutt.start;
+  if (h.putts > 0) return h.pin;
+  return null;
+}
+
+function relinkShots(h: HoleScore): void {
+  const swings = swingsOf(h);
+  swings.forEach((shot, i) => {
+    const next = swings[i + 1];
+    if (!next) {
+      const land = puttLanding(h);
+      if (land) {
+        shot.end = { ...land };
+        shot.distanceYards = yardsBetween(shot.start, land);
+        shot.endLie = "green";
+        return;
+      }
+      shot.end = { ...shot.start };
+      shot.distanceYards = 0;
+      return;
+    }
+    shot.end = { ...next.start };
+    shot.distanceYards = yardsBetween(shot.start, next.start);
+    shot.endLie = next.lie;
+  });
+}
+
+function holeShotTotal(h: HoleScore): number {
+  return swingsOf(h).reduce((sum, shot) => sum + 1 + (shot.penalty ?? 0), 0);
+}
+
+function onGreenFringe(point: LatLng, buffer = 5): boolean {
+  const hole = holeData();
+  if (pointInPolygon(point, hole.greenPolygon)) return true;
+  return yardsBetween(point, nearestPointOnPolygon(point, hole.greenPolygon)) <= buffer;
+}
+
+function puttCountLabel(count: number): string {
+  return `${count} ${count === 1 ? "PUTT" : "PUTTS"}`;
+}
+
+function samePuttSpot(a: LatLng, b: LatLng): boolean {
+  return (a.lat === b.lat && a.lng === b.lng) || yardsBetween(a, b) < 0.05;
+}
+
+function yardsOffGreen(point: LatLng): number {
+  const hole = holeData();
+  if (pointInPolygon(point, hole.greenPolygon)) return 0;
+  return yardsBetween(point, nearestPointOnPolygon(point, hole.greenPolygon));
+}
+
+function clampPuttToGreen(point: LatLng): LatLng {
+  const hole = holeData();
+  if (pointInPolygon(point, hole.greenPolygon)) return { ...point };
+  return nearestPointOnPolygon(point, hole.greenPolygon);
+}
+
+function defaultPuttSpot(existing: LatLng[]): LatLng {
+  const pin = currentPin();
+  const hole = holeData();
+  const back = (bearingDeg(hole.teePoint, pin) + 180) % 360;
+  for (let i = 0; i < 10; i++) {
+    const spot = clampPuttToGreen(destination(pin, back + i * 28, 5 + (i % 4) * 1.4));
+    if (!existing.some((p) => samePuttSpot(p, spot))) return spot;
+  }
+  return clampPuttToGreen(destination(pin, back + 90, 3));
+}
+
+function nextPuttSpot(existing: LatLng[]): LatLng {
+  if (screen === "green") {
+    const aimed = map?.getApproachTarget() ?? approachTarget;
+    if (aimed && yardsOffGreen(aimed) <= 15) return { ...aimed };
+  }
+  const at = map?.getPlayer() ?? player;
+  const realGps = active?.mode === "live" && gps != null;
+  if (realGps && at && yardsOffGreen(at) <= 15) {
+    const spot = clampPuttToGreen(at);
+    if (!existing.some((p) => samePuttSpot(p, spot))) return spot;
+  }
+  if (active?.mode === "demo" && at && yardsOffGreen(at) <= 15) {
+    const spot = clampPuttToGreen(at);
+    if (!existing.some((p) => samePuttSpot(p, spot))) return spot;
+  }
+  return defaultPuttSpot(existing);
+}
+
+function loggedPutts(hs: HoleScore): Shot[] {
+  return hs.shots.filter((s) => s.putt);
+}
+
+function relinkPuttShots(hs: HoleScore): void {
+  const pin = hs.pin;
+  const putts = loggedPutts(hs);
+  putts.forEach((shot, i) => {
+    const next = putts[i + 1]?.start ?? pin;
+    shot.end = { ...next };
+    shot.distanceYards = yardsBetween(shot.start, next);
+    shot.startToPin = yardsBetween(shot.start, pin);
+    shot.proximityFt = Math.max(1, Math.round(yardsBetween(shot.start, pin) * 3));
+  });
+  relinkShots(hs);
+}
+
+function writePuttShot(hs: HoleScore, start: LatLng): void {
+  const pin = hs.pin;
+  hs.shots.push({
+    id: uid(),
+    hole: hs.number,
+    index: swingsOf(hs).length + loggedPutts(hs).length + 1,
+    start: { ...start },
+    end: { ...pin },
+    club: "Pt",
+    lie: "green",
+    endLie: "green",
+    distanceYards: yardsBetween(start, pin),
+    startToPin: yardsBetween(start, pin),
+    putt: true,
+    proximityFt: Math.max(1, Math.round(yardsBetween(start, pin) * 3)),
+  });
+  relinkPuttShots(hs);
+}
+
+function materializeMissingPutts(hs: HoleScore): void {
+  while (loggedPutts(hs).length < hs.putts) {
+    writePuttShot(hs, nextPuttSpot(loggedPutts(hs).map((s) => s.start)));
+  }
+}
+
+function clubLabel(name: string): string {
+  return name;
+}
+
+function esc(value: string | number): string {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function bagClubs() {
+  return settings.clubs.filter((c) => c.carry > 0);
+}
+
+function lockViewport(): void {
+  window.scrollTo(0, 0);
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+  const viewH = window.visualViewport?.height || window.innerHeight;
+  if (!(viewH > 1)) return;
+  const px = `${Math.round(viewH)}px`;
+  document.documentElement.style.height = px;
+  document.body.style.height = px;
+  const root = document.getElementById("app");
+  if (root) root.style.height = px;
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (confirmDialog) {
+    e.preventDefault();
+    dismissConfirm();
+    return;
+  }
+  if (singleShot) {
+    e.preventDefault();
+    closeSingleShot();
+    return;
+  }
+  if (summarySheet) {
+    e.preventDefault();
+    closeSummarySheet();
+    return;
+  }
+  if (roundSheet) {
+    e.preventDefault();
+    closeRoundSheet();
+  }
+});
+
+export async function boot(): Promise<void> {
+  courses = await loadCourses();
+  settings = loadSettings();
+  prefs = loadPrefs();
+  rounds = loadRounds();
+  if (!rounds.some((r) => r.id === "sample-reserve-blue-v4")) {
+    rounds = rounds.filter((r) => !r.sample);
+    rounds.unshift(buildSampleRound(courses));
+    saveRounds(rounds);
+  }
+  active = loadActiveRound();
+  if (active) active.holes.forEach((hole) => relinkShots(hole));
+  const inRoundScreens: Screen[] = ["hole", "green", "scorecard", "shots", "settings"];
+  if (active && !active.finishedAt && inRoundScreens.includes(prefs.screen)) {
+    screen = prefs.screen === "green" ? "green" : "hole";
+    restoreRoundPlayer();
+    if (screen === "green") prepareGreenView();
+    if (active.mode === "live") startGps();
+  } else {
+    screen = "setup";
+  }
+  playbackHole = prefs.playbackHole || 18;
+  if (prefs.playbackRoundId) {
+    playbackRound = rounds.find((r) => r.id === prefs.playbackRoundId) ?? rounds.find((r) => r.sample) ?? null;
+  }
+  await registerServiceWorker();
+  onCacheStatus((s) => {
+    cacheStatus = s;
+    if (screen === "setup") updateSetupBanner();
+  });
+  void refreshCacheStatus([getCourse(courses, prefs.courseId)]);
+  void fetchWind(courses[0].center.lat, courses[0].center.lng).then((w) => {
+    wind = w;
+    if (screen === "hole") updateHoleHud();
+  });
+  const resumeMap = () => {
+    lockViewport();
+    map?.invalidateSize({ animate: false, pan: false });
+    requestAnimationFrame(() => {
+      lockViewport();
+      map?.invalidateSize({ animate: false, pan: false });
+    });
+    window.setTimeout(() => {
+      lockViewport();
+      map?.invalidateSize({ animate: false, pan: false });
+    }, 150);
+  };
+  window.addEventListener("resize", resumeMap);
+  window.addEventListener("orientationchange", resumeMap);
+  window.addEventListener("pageshow", () => {
+    resumeMap();
+    if (active?.mode === "live" && (screen === "hole" || screen === "green")) startGps();
+  });
+  window.addEventListener("focus", resumeMap);
+  window.visualViewport?.addEventListener("resize", resumeMap);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      resumeMap();
+      if (active?.mode === "live" && (screen === "hole" || screen === "green")) startGps();
+    } else {
+      map?.resetInteraction();
+    }
+  });
+  lockViewport();
+  render();
+}
+
+function render(): void {
+  persist();
+  document.querySelector(".toast")?.remove();
+  destroyMap();
+  if (screen === "setup") renderSetup();
+  else if (screen === "settings") renderSettings();
+  else if (screen === "rounds") renderRounds();
+  else if (screen === "scorecard") renderScorecard();
+  else if (screen === "playback") renderPlayback();
+  else if (screen === "builder") renderBuilder();
+  else if (screen === "edit") {
+    screen = "hole";
+    shotEditorOpen = Boolean(selectedShotId);
+    renderHole();
+  }
+  else if (screen === "green") renderGreenView();
+  else if (screen === "shots") renderShotList();
+  else renderHole();
+  mountConfirm();
+}
+
+function destroyMap(): void {
+  map?.destroy();
+  map = null;
+  cancelAnimationFrame(replayRaf);
+  cancelAnimationFrame(tracerRaf);
+  cancelAnimationFrame(singleShotRaf);
+  tracerRaf = 0;
+  singleShotRaf = 0;
+}
+
+function selectedCourse(): CourseData {
+  return getCourse(courses, prefs.courseId);
+}
+
+function offlineSubtitle(): string {
+  if (cacheStatus.ready) return "✓ Offline Ready · this course";
+  if (cacheStatus.running && cacheStatus.tilesTotal) {
+    const pct = Math.round((cacheStatus.tilesCached / cacheStatus.tilesTotal) * 100);
+    return `Caching this course · ${pct}%`;
+  }
+  return "Offline maps · tap to cache this course";
+}
+
+function cacheSelectedCourse(): void {
+  void precacheCourses([selectedCourse()]);
+}
+
+function updateSetupBanner(): void {
+  const sub = document.querySelector(".offline-sub");
+  if (sub) sub.textContent = offlineSubtitle();
+}
+
+function renderSetup(): void {
+  const c = getCourse(courses, prefs.courseId);
+  const t = getTee(c, prefs.teeId);
+  const preview = prefs.mode === "demo";
+  app().innerHTML = `
+    <main class="screen setup-screen">
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-mark" src="./talon-mark-tight.png" width="54" height="54" alt="" />
+          <div>
+            <h1>TALON</h1>
+            <button class="offline-sub" data-act="cache">${esc(offlineSubtitle())}</button>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="rounds-pill" data-act="rounds">Rounds</button>
+          <button class="icon-btn" data-act="settings" aria-label="Settings">${GEAR}</button>
+        </div>
+      </header>
+      ${settings.tournamentMode ? `<p class="note">Tournament Mode is on · USGA Rule 4.3</p>` : ""}
+      <div class="section-row">
+        <div class="section-label">SELECT COURSE & TEES</div>
+        <div class="mode-pill" role="group" aria-label="GPS or Preview">
+          <button class="${preview ? "" : "active"}" data-act="mode-live">GPS</button>
+          <button class="${preview ? "active" : ""}" data-act="mode-demo">Preview</button>
+        </div>
+      </div>
+      <div class="course-list">
+        ${courses.map((courseItem) => courseCard(courseItem)).join("")}
+      </div>
+      <div class="setup-footer">
+        ${
+          active && !active.finishedAt
+            ? `<button class="cta resume-cta" data-act="resume"><span>Resume Round · Hole ${active.currentHole}</span></button>`
+            : ""
+        }
+        <button class="cta ${active && !active.finishedAt ? "secondary-cta" : ""}" data-act="start">
+          <span>${preview ? "Start Preview" : "Start Round"} · ${esc(teeShortName(t))} Tees · ${t.totalYardage.toLocaleString()} yd →</span>
+        </button>
+      </div>
+    </main>`;
+  bindSetup();
+}
+
+function courseCard(c: CourseData): string {
+  const selected = c.id === prefs.courseId;
+  const t = selected ? getTee(c, prefs.teeId) : null;
+  const city = `${c.city}, ${c.state}`;
+  return `
+    <article class="course-card ${selected ? "selected" : ""}" data-course="${esc(c.id)}">
+      <div class="course-head">
+        <h2>${esc(c.displayName)}</h2>
+        <div class="meta">${selected ? "" : `${esc(c.city)} · `}Par ${c.par} · 18</div>
+      </div>
+      <div class="course-sub">${
+        selected && t
+          ? `${esc(city)} · <b>Selected · ${esc(teeShortName(t))} Tees (${t.rating.toFixed(1)} / ${t.slope})</b>`
+          : esc(city)
+      }</div>
+      ${
+        selected
+          ? `<div class="tee-row">
+        ${c.teeSets
+          .map((teeSet) => {
+            const on = teeSet.id === prefs.teeId;
+            return `<button class="tee-pill ${on ? "active" : ""}" data-tee="${esc(teeSet.id)}" data-course="${esc(c.id)}">
+                <div class="tee-name"><i class="dot" style="background:${teeDotColor(teeSet)}"></i>${esc(teeShortName(teeSet))}</div>
+                <div class="tee-yd">${teeSet.totalYardage.toLocaleString()}</div>
+                <div class="tee-rs">${teeSet.rating.toFixed(1)}/${teeSet.slope}</div>
+              </button>`;
+          })
+          .join("")}
+      </div>`
+          : ""
+      }
+    </article>`;
+}
+
+function bindSetup(): void {
+  app().querySelectorAll<HTMLElement>("[data-act]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const act = el.dataset.act;
+      if (act === "settings") {
+        screen = "settings";
+        render();
+      } else if (act === "rounds") {
+        screen = "rounds";
+        render();
+      } else if (act === "mode-live") {
+        prefs.mode = "live";
+        player = null;
+        target = null;
+        gps = null;
+        lastFixAt = 0;
+        render();
+      } else if (act === "mode-demo") {
+        prefs.mode = "demo";
+        render();
+      } else if (act === "resume") resumeRound();
+      else if (act === "start") requestStartRound();
+      else if (act === "cache") cacheSelectedCourse();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-tee]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      prefs.courseId = el.dataset.course!;
+      prefs.teeId = el.dataset.tee!;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-course]").forEach((el) => {
+    if (el.dataset.tee) return;
+    el.addEventListener("click", () => {
+      const id = el.dataset.course!;
+      if (prefs.courseId !== id) {
+        prefs.courseId = id;
+        prefs.teeId = getCourse(courses, id).teeSets[1]?.id ?? getCourse(courses, id).teeSets[0].id;
+        void refreshCacheStatus([getCourse(courses, id)]);
+        render();
+      }
+    });
+  });
+}
+
+function restoreRoundPlayer(): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  const last = hs?.shots.filter((s) => !s.putt).at(-1);
+  if (active.mode === "demo") player = last ? { ...last.end } : { ...teeSpot() };
+  else if (gps && liveFixUsable()) player = { lat: gps.lat, lng: gps.lng };
+  else if (last) player = { ...last.end };
+}
+
+function resumeRound(): void {
+  if (!active || active.finishedAt) return;
+  screen = prefs.screen === "green" ? "green" : "hole";
+  restoreRoundPlayer();
+  if (screen === "green") prepareGreenView();
+  if (active.mode === "live") startGps();
+  else stopGps();
+  render();
+}
+
+function requestStartRound(): void {
+  if (active && !active.finishedAt) {
+    askConfirm({
+      title: "Start New Round?",
+      body: "This replaces the unfinished round on this device.",
+      action: "Start Round",
+      tone: "danger",
+      onConfirm: () => startRound(),
+    });
+    return;
+  }
+  startRound();
+}
+
+function liveFixUsable(): boolean {
+  return !!gps && !gpsError && Date.now() - lastFixAt <= 15000 && gps.accuracy <= 40;
+}
+
+function startRound(): void {
+  const c = getCourse(courses, prefs.courseId);
+  const t = getTee(c, prefs.teeId);
+  active = {
+    id: uid(),
+    courseId: c.id,
+    teeId: t.id,
+    mode: prefs.mode,
+    startedAt: Date.now(),
+    currentHole: 1,
+    holes: c.holes.map((h) => ({
+      number: h.number,
+      par: resolvePar(h, t),
+      shots: [],
+      putts: 0,
+      pin: { ...h.pin },
+      holed: false,
+    })),
+  };
+  pinOverride = null;
+  target = null;
+  selectedShotId = null;
+  moveShotId = null;
+  shotEditorOpen = false;
+  clubPicker = false;
+  placeShot = false;
+  placeFocus = false;
+  player = prefs.mode === "live" ? null : { ...selectedTeePoint(c.holes[0], c.teeSets, t.id) };
+  screen = "hole";
+  if (prefs.mode === "live") startGps();
+  else stopGps();
+  if (navigator.onLine) cacheSelectedCourse();
+  render();
+}
+
+function startGps(): void {
+  if (!navigator.geolocation) {
+    gpsError = "GPS unavailable on this device";
+    return;
+  }
+  stopGps();
+  gpsError = "";
+  gpsWatch = navigator.geolocation.watchPosition(
+    (pos) => {
+      gps = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        at: Date.now(),
+      };
+      lastFixAt = gps.at;
+      gpsError = "";
+      if (active?.mode === "live" && (screen === "hole" || screen === "green")) {
+        player = { lat: gps.lat, lng: gps.lng };
+        if (screen === "green") syncGreen();
+        else {
+          syncMap();
+          updateHoleHud();
+          refreshDock();
+        }
+      } else if (screen === "hole") {
+        updateHoleHud();
+      }
+    },
+    (err) => {
+      gpsError =
+        err.code === err.PERMISSION_DENIED
+          ? "Location permission denied"
+          : "Waiting for GPS fix";
+      if (screen === "hole") updateHoleHud();
+    },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 12000 },
+  );
+}
+
+function stopGps(): void {
+  if (gpsWatch != null) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch = null;
+}
+
+function renderSettings(): void {
+  app().innerHTML = `
+    <main class="screen scroll">
+      <header class="topbar">
+        <button class="icon-btn" data-act="back" aria-label="Back">‹</button>
+        <h1 style="margin:0;font-size:20px">Settings</h1>
+        <span style="width:44px"></span>
+      </header>
+      <section class="card">
+        <div class="row-between">
+          <div>
+            <strong>Tournament Mode · USGA Rule 4.3</strong>
+            <p class="note">Disables Plays-Like, wind, and club cues.</p>
+          </div>
+          <button class="switch ${settings.tournamentMode ? "on" : ""}" data-act="trn" aria-pressed="${settings.tournamentMode}"><i></i></button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="row-between">
+          <strong>Units</strong>
+          <div class="seg" style="width:180px">
+            <button class="${settings.units === "yards" ? "active" : ""}" data-act="yd">Yards</button>
+            <button class="${settings.units === "meters" ? "active" : ""}" data-act="m">Meters</button>
+          </div>
+        </div>
+      </section>
+      <section class="card">
+        <h3>SG Benchmark</h3>
+        <div class="bench">
+          ${(["pga", "0", "5", "10", "15", "20"] as SgBenchmark[])
+            .map(
+              (b) =>
+                `<button class="${settings.sgBenchmark === b ? "active" : ""}" data-bench="${b}">${b === "pga" ? "PGA" : b === "10" ? "10 HCP" : b}</button>`,
+            )
+            .join("")}
+        </div>
+      </section>
+      <section class="card">
+        <h3>Club Bag</h3>
+        ${settings.clubs
+          .filter((c) => c.carry > 0)
+          .map(
+            (c) => `<div class="row-between"><span>${esc(c.name)}</span><span class="tabular">${c.carry} yd</span></div>`,
+          )
+          .join("")}
+      </section>
+      <section class="card">
+        <div class="row-between">
+          <div>
+            <strong>Offline satellite</strong>
+            <p class="note">${esc(selectedCourse().displayName)} · ${esc(cacheStatus.message)} · ${formatMb(cacheStatus.bytes)}</p>
+          </div>
+          <button class="util" data-act="cache" style="width:auto;padding:0 12px">Cache</button>
+        </div>
+      </section>
+      <section class="card">
+        <h3>About</h3>
+        <div class="about-brand">
+          <img class="about-mark" src="./talon-mark-tight.png" width="56" height="56" alt="" />
+          <div>
+            <strong>Talon</strong>
+            <p class="note">Golf GPS &amp; Shot Tracker</p>
+          </div>
+        </div>
+        <p class="note">Map geometry © OpenStreetMap contributors, ODbL 1.0. Scorecards from each course’s official card.</p>
+        <p class="note">Satellite imagery © Google. Fallback imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community.</p>
+        <div class="row-between">
+          <strong>Map Style</strong>
+          <div class="seg" style="width:220px">
+            <button class="${settings.mapMode === "sat" ? "active" : ""}" data-act="map-sat">Satellite</button>
+            <button class="${settings.mapMode === "vec" ? "active" : ""}" data-act="map-vec">Vector</button>
+          </div>
+        </div>
+        <p class="note" id="course-attrib"></p>
+        <p class="note">Plays-Like in this version uses wind only. No elevation adjustment is applied.</p>
+      </section>
+      <section class="card">
+        <h3>Saved Rounds</h3>
+        <p class="note">Removes finished rounds from this device. Settings and an unfinished round stay put.</p>
+        <button class="ghost danger-text" data-act="clear-rounds">Clear Saved Rounds</button>
+      </section>
+    </main>`;
+  const courseAttrib = document.getElementById("course-attrib");
+  if (courseAttrib) courseAttrib.textContent = courseAttribution();
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    screen = active && !active.finishedAt ? "hole" : "setup";
+    render();
+  });
+  app().querySelector("[data-act=trn]")?.addEventListener("click", () => {
+    settings.tournamentMode = !settings.tournamentMode;
+    render();
+  });
+  app().querySelector("[data-act=map-sat]")?.addEventListener("click", () => {
+    settings.mapMode = "sat";
+    render();
+  });
+  app().querySelector("[data-act=map-vec]")?.addEventListener("click", () => {
+    settings.mapMode = "vec";
+    render();
+  });
+  app().querySelector("[data-act=yd]")?.addEventListener("click", () => {
+    settings.units = "yards";
+    render();
+  });
+  app().querySelector("[data-act=m]")?.addEventListener("click", () => {
+    settings.units = "meters";
+    render();
+  });
+  app().querySelector("[data-act=cache]")?.addEventListener("click", () => cacheSelectedCourse());
+  app().querySelector("[data-act=clear-rounds]")?.addEventListener("click", () => askClearRounds());
+  app().querySelectorAll<HTMLElement>("[data-bench]").forEach((el) => {
+    el.addEventListener("click", () => {
+      settings.sgBenchmark = el.dataset.bench as SgBenchmark;
+      render();
+    });
+  });
+}
+
+function renderRounds(): void {
+  app().innerHTML = `
+    <main class="screen scroll">
+      <header class="topbar">
+        <button class="icon-btn" data-act="back" aria-label="Back">‹</button>
+        <h1 style="margin:0;font-size:20px">Rounds</h1>
+        <span style="width:44px"></span>
+      </header>
+      ${rounds
+        .map((r) => {
+          const c = getCourse(courses, r.courseId);
+          const total = r.holes.reduce((a, h) => a + holeStrokes(h), 0);
+          return `<div class="round-row">
+            <button class="card" data-round="${esc(r.id)}">
+              <strong>${esc(r.label ?? c.displayName)}</strong>
+              <p class="note">${esc(c.displayName)} · ${esc(getTee(c, r.teeId).name)} · ${r.finishedAt ? `${total} (${formatRel(scoreToPar(r))})` : "In progress"}</p>
+            </button>
+            <button class="round-delete" data-delete-round="${esc(r.id)}" aria-label="Delete round">✕</button>
+          </div>`;
+        })
+        .join("")}
+      <button class="cta" data-act="builder"><span>Replay Builder</span><span>→</span></button>
+    </main>`;
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    screen = "setup";
+    render();
+  });
+  app().querySelector("[data-act=builder]")?.addEventListener("click", () => openBuilder());
+  app().querySelectorAll<HTMLElement>("[data-round]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const r = rounds.find((x) => x.id === el.dataset.round);
+      if (!r) return;
+      if (!r.finishedAt) {
+        active = r;
+        screen = "hole";
+        player = r.mode === "demo" ? { ...selectedTeePoint(holeData(r.currentHole), course().teeSets, r.teeId) } : player;
+        target = null;
+        render();
+        return;
+      }
+      playbackRound = r;
+      playbackHole = 18;
+      screen = "playback";
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-delete-round]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const id = el.dataset.deleteRound;
+      if (!id) return;
+      askConfirm({
+        title: "Delete Round?",
+        body: "Remove this saved round from the list.",
+        action: "Delete",
+        tone: "danger",
+        onConfirm: () => deleteSavedRound(id),
+      });
+    });
+  });
+}
+
+function deleteSavedRound(id: string): void {
+  rounds = rounds.filter((round) => round.id !== id);
+  if (active?.id === id) {
+    active = null;
+    stopGps();
+  }
+  if (playbackRound?.id === id) playbackRound = null;
+  saveRounds(rounds);
+  saveActiveRound(active && !active.finishedAt ? active : null);
+  screen = "rounds";
+  render();
+}
+
+function askClearRounds(): void {
+  askConfirm({
+    title: "Clear Saved Rounds?",
+    body: "Finished rounds will be removed. Settings and any unfinished round stay on this device.",
+    action: "Clear Rounds",
+    tone: "danger",
+    onConfirm: () => clearSavedRounds(),
+  });
+}
+
+function clearSavedRounds(): void {
+  const keepId = active && !active.finishedAt ? active.id : null;
+  rounds = keepId ? rounds.filter((round) => round.id === keepId) : [];
+  if (playbackRound && !rounds.some((round) => round.id === playbackRound?.id) && playbackRound.id !== keepId) {
+    playbackRound = null;
+  }
+  saveRounds(rounds);
+  screen = "settings";
+  render();
+}
+
+function renderScorecard(): void {
+  if (!active) {
+    screen = "setup";
+    render();
+    return;
+  }
+  const c = course();
+  const t = tee();
+  const stats = roundStats(active);
+  const rows = active.holes.filter((h) =>
+    scoreTab === "all" ? true : scoreTab === "front" ? h.number <= 9 : h.number >= 10,
+  );
+  app().innerHTML = `
+    <main class="scorecard-screen">
+      <header class="score-head">
+        <div class="score-title">
+          <strong>${esc(c.displayName)}</strong>
+          <span>${esc(teeShortName(t))} Tees · Par ${c.par} · ${t.totalYardage.toLocaleString()} yd</span>
+        </div>
+        <div class="score-head-right">
+          <div class="score-chip">${formatRel(scoreToPar(active))}</div>
+          <button class="map-pill" data-act="back">‹ Back</button>
+        </div>
+      </header>
+      <div class="stat-strip">
+        <div><span>AVG DR</span><strong>${stats.avgDrive}</strong></div>
+        <div>
+          <span>FWY</span><strong>${stats.fir}</strong>
+          <i class="micro"><b style="width:${stats.firPct}%"></b></i>
+          <small>${stats.firFrac}</small>
+        </div>
+        <div>
+          <span>GIR</span><strong>${stats.gir}</strong>
+          <i class="micro"><b style="width:${stats.girPct}%"></b></i>
+          <small>${stats.girFrac}</small>
+        </div>
+        <div><span>PUTTS</span><strong>${stats.putts}</strong></div>
+      </div>
+      <div class="nine-tabs">
+        <button class="${scoreTab === "front" ? "active" : ""}" data-tab="front">Front 9</button>
+        <button class="${scoreTab === "back" ? "active" : ""}" data-tab="back">Back 9</button>
+        <button class="${scoreTab === "all" ? "active" : ""}" data-tab="all">All 18</button>
+      </div>
+      <div class="score-table-wrap">
+        <table class="pro-score">
+          <thead><tr><th>HOLE</th><th>PAR</th><th>YDS</th><th>SCR</th><th>DRIVE</th><th>FWY</th><th>GIR</th><th>PUTT</th><th></th></tr></thead>
+          <tbody>
+            ${rows.map((h) => scoreRow(h, c)).join("")}
+            ${summaryRow("OUT", active, 1, 9, c, false)}
+            ${summaryRow("IN", active, 10, 18, c, false)}
+            ${summaryRow("TOT", active, 1, 18, c, true)}
+          </tbody>
+        </table>
+      </div>
+      <p class="score-legend"><span class="badge eagle">◎</span> Eagle <span class="badge birdie">3</span> Birdie <span class="badge bogey">5</span> Bogey <span class="badge dbl">6</span> Double+ · Tap a hole to edit shots</p>
+      ${active.finishedAt ? "" : `<button class="cta finish-cta" data-act="finish"><span>Finish Round</span><span>→</span></button>`}
+    </main>`;
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    if (active?.finishedAt) {
+      playbackRound = active;
+      active = null;
+      screen = "playback";
+    } else {
+      screen = "hole";
+    }
+    render();
+  });
+  app().querySelector("[data-act=finish]")?.addEventListener("click", () => askFinishRound());
+  app().querySelectorAll<HTMLElement>("[data-tab]").forEach((el) => {
+    el.addEventListener("click", () => {
+      scoreTab = el.dataset.tab as typeof scoreTab;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-hole-row]").forEach((el) => {
+    el.addEventListener("click", () => {
+      if (!active) return;
+      shotsHole = Number(el.dataset.holeRow);
+      openHoleEdit(shotsHole, "scorecard");
+    });
+  });
+}
+
+function scoreRow(h: HoleScore, c: CourseData): string {
+  const hd = c.holes[h.number - 1];
+  const sc = holeStrokes(h);
+  const drive = driveYards(h);
+  return `<tr data-hole-row="${h.number}">
+    <td>${h.number}</td><td>${h.par}</td><td>${holeYardage(hd, active!.teeId)}</td>
+    <td>${sc ? scoreBadge(sc, h.par) : "–"}</td>
+    <td>${h.par === 3 ? "—" : drive ? `${Math.round(drive)}y` : "–"}</td>
+    <td>${fwyCell(h, hd)}</td>
+    <td>${girCell(h, hd)}</td>
+    <td>${sc ? h.putts : "–"}</td>
+    <td>›</td>
+  </tr>`;
+}
+
+function summaryRow(label: string, round: Round, from: number, to: number, c: CourseData, pct: boolean): string {
+  const holes = round.holes.filter((h) => h.number >= from && h.number <= to);
+  const par = holes.reduce((a, h) => a + h.par, 0);
+  const yds = holes.reduce((a, h) => a + holeYardage(c.holes[h.number - 1], round.teeId), 0);
+  const played = holes.filter((h) => holeStrokes(h) > 0);
+  const scr = played.reduce((a, h) => a + holeStrokes(h), 0);
+  const drives = holes.map(driveYards).filter((n): n is number => n != null);
+  const avg = drives.length ? Math.round(drives.reduce((a, n) => a + n, 0) / drives.length) : 0;
+  const firH = holes.filter((h) => h.par >= 4 && holeStrokes(h) > 0);
+  const fir = firH.filter((h) => fwyHit(h, c.holes[h.number - 1])).length;
+  const girH = holes.filter((h) => holeStrokes(h) > 0);
+  const gir = girH.filter((h) => girHit(h, c.holes[h.number - 1])).length;
+  const putts = holes.reduce((a, h) => a + h.putts, 0);
+  const firText = !firH.length ? "–" : pct ? `${Math.round((fir / firH.length) * 100)}%` : `${fir}/${firH.length}`;
+  const girText = !girH.length ? "–" : pct ? `${Math.round((gir / girH.length) * 100)}%` : `${gir}/${girH.length}`;
+  return `<tr class="sum"><td>${label}</td><td>${par}</td><td>${yds.toLocaleString()}</td><td>${scr || "–"}</td><td>${avg ? `${avg}y` : "–"}</td><td>${firText}</td><td>${girText}</td><td>${putts}</td><td></td></tr>`;
+}
+
+function scoreBadge(score: number, par: number): string {
+  const d = score - par;
+  const cls = d <= -2 ? "eagle" : d === -1 ? "birdie" : d === 0 ? "par" : d === 1 ? "bogey" : "dbl";
+  return `<span class="badge ${cls}">${score}</span>`;
+}
+
+function driveYards(h: HoleScore): number | null {
+  if (h.par < 4) return null;
+  const first = swingsOf(h)[0];
+  if (!first) return null;
+  if (first.distanceYards >= 4) return first.distanceYards;
+  const second = swingsOf(h)[1];
+  if (!second) return null;
+  const yards = yardsBetween(first.start, second.start);
+  return yards >= 4 ? yards : null;
+}
+
+function landingOf(h: HoleScore): Shot | null {
+  const swings = swingsOf(h);
+  return swings[1] ?? null;
+}
+
+function teeShotPenalized(h: HoleScore): boolean {
+  const first = swingsOf(h)[0];
+  return Boolean(first && (first.penalty ?? 0) > 0);
+}
+
+function fwyHit(h: HoleScore, hole: CourseData["holes"][number]): boolean {
+  if (h.par === 3) return false;
+  if (teeShotPenalized(h)) return false;
+  const landing = landingOf(h);
+  if (landing) return landing.lie === "fairway";
+  const first = swingsOf(h)[0];
+  if (!first || first.distanceYards < 4) return false;
+  return first.endLie === "fairway" || detectLie(first.end, hole, course()) === "fairway";
+}
+
+function fwyCell(h: HoleScore, hole: CourseData["holes"][number]): string {
+  if (h.par === 3) return `<span class="mark mute">—</span>`;
+  const landing = landingOf(h);
+  const first = swingsOf(h)[0];
+  if (teeShotPenalized(h)) return `<span class="mark miss">✕</span>`;
+  if (!landing && !(first && first.distanceYards >= 4)) return "–";
+  if (fwyHit(h, hole)) return `<span class="mark hit">✓</span>`;
+  const at = landing?.start ?? first!.end;
+  const loc = toLocalYards(hole.teePoint, at);
+  const br = (bearingDeg(hole.teePoint, hole.greenCenter) * Math.PI) / 180;
+  const cross = loc.e * Math.cos(br) - loc.n * Math.sin(br);
+  return `<span class="mark miss">${cross < 0 ? "←" : "→"}</span>`;
+}
+
+function girHit(h: HoleScore, hole: CourseData["holes"][number]): boolean {
+  const limit = Math.max(1, h.par - 2);
+  const strokes = holeShotTotal(h);
+  if (strokes <= 0 || strokes > limit) return false;
+  if (h.putts > 0) return true;
+  const swings = swingsOf(h);
+  if (swings.some((s) => s.index <= limit && s.lie === "green")) return true;
+  const regulation = swings.filter((s) => s.index <= limit);
+  const last = regulation[regulation.length - 1];
+  if (!last || last.distanceYards < 1) return false;
+  return last.endLie === "green" || detectLie(last.end, hole, course()) === "green";
+}
+
+function girCell(h: HoleScore, hole: CourseData["holes"][number]): string {
+  const swings = swingsOf(h);
+  if (!swings.length && h.putts === 0) return "–";
+  if (girHit(h, hole)) return `<span class="mark hit">✓</span>`;
+  const limit = Math.max(1, h.par - 2);
+  const strokes = holeShotTotal(h);
+  const approach = swings.find((s) => s.index === limit) ?? swings[Math.min(swings.length, limit) - 1];
+  const landingKnown = Boolean(approach && approach.distanceYards >= 1);
+  if (strokes <= limit && !landingKnown) return "–";
+  if (!approach) return "–";
+  const from = approach.start;
+  const at = approach.distanceYards >= 1 ? approach.end : approach.start;
+  const approachBrg = bearingDeg(from, hole.pin);
+  const toEnd = bearingDeg(hole.pin, at);
+  const delta = ((toEnd - approachBrg + 540) % 360) - 180;
+  const along = yardsBetween(from, at) - yardsBetween(from, hole.pin);
+  const long = along > 8;
+  const short = along < -8;
+  const side = Math.abs(delta) > 12;
+  if (long && short) return `<span class="mark miss stack">Long<br>Short</span>`;
+  if ((long || short) && side) {
+    return `<span class="mark miss stack">${delta < 0 ? "←" : "→"}<br>${long ? "Long" : "Short"}</span>`;
+  }
+  if (long) return `<span class="mark miss">Long</span>`;
+  if (short) return `<span class="mark miss">Short</span>`;
+  return `<span class="mark miss">${delta < 0 ? "←" : "→"}</span>`;
+}
+
+function roundStats(round: Round): {
+  score: number;
+  toPar: number;
+  fir: string;
+  gir: string;
+  firPct: number;
+  girPct: number;
+  firFrac: string;
+  girFrac: string;
+  putts: number;
+  avgDrive: string;
+} {
+  const played = round.holes.filter((h) => holeStrokes(h) > 0);
+  const score = played.reduce((a, h) => a + holeStrokes(h), 0);
+  const toPar = played.reduce((a, h) => a + holeStrokes(h) - h.par, 0);
+  const firH = played.filter((h) => h.par >= 4);
+  const firHits = firH.filter((h) => fwyHit(h, course().holes[h.number - 1])).length;
+  const girHits = played.filter((h) => girHit(h, course().holes[h.number - 1])).length;
+  const firPct = firH.length ? Math.round((firHits / firH.length) * 100) : 0;
+  const girPct = played.length ? Math.round((girHits / played.length) * 100) : 0;
+  const fir = firH.length ? `${firPct}%` : "–";
+  const gir = played.length ? `${girPct}%` : "–";
+  const drives = played.map(driveYards).filter((n): n is number => n != null);
+  const avgDrive = drives.length ? `${Math.round(drives.reduce((a, n) => a + n, 0) / drives.length)}y` : "–";
+  return {
+    score,
+    toPar,
+    fir,
+    gir,
+    firPct,
+    girPct,
+    firFrac: firH.length ? `${firHits}/${firH.length}` : "–",
+    girFrac: played.length ? `${girHits}/${played.length}` : "–",
+    putts: round.holes.reduce((a, h) => a + h.putts, 0),
+    avgDrive,
+  };
+}
+
+function askConfirm(next: NonNullable<typeof confirmDialog>): void {
+  confirmDialog = next;
+  render();
+}
+
+function dismissConfirm(): void {
+  if (!confirmDialog) return;
+  confirmDialog = null;
+  render();
+}
+
+function askFinishRound(): void {
+  if (!active) return;
+  askConfirm({
+    title: "Finish Round?",
+    body: "Wrap up your round and open the post-round summary.",
+    action: "Finish Round",
+    tone: "go",
+    onConfirm: () => {
+      roundSheet = false;
+      finishRound();
+    },
+  });
+}
+
+function mountConfirm(): void {
+  document.querySelector(".confirm-scrim")?.remove();
+  if (!confirmDialog) return;
+  const tone = confirmDialog.tone === "danger" ? "danger" : "go";
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<div class="confirm-scrim">
+      <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+        <strong id="confirm-title">${esc(confirmDialog.title)}</strong>
+        <p id="confirm-body">${esc(confirmDialog.body)}</p>
+        <div class="confirm-actions">
+          <button type="button" class="confirm-cancel" data-confirm="cancel">Cancel</button>
+          <button type="button" class="confirm-go ${tone}" data-confirm="ok">${esc(confirmDialog.action)}</button>
+        </div>
+      </div>
+    </div>`,
+  );
+  const scrim = document.querySelector<HTMLElement>(".confirm-scrim");
+  scrim?.addEventListener("click", (e) => {
+    if (e.target === scrim) dismissConfirm();
+  });
+  scrim?.querySelector("[data-confirm=cancel]")?.addEventListener("click", () => dismissConfirm());
+  scrim?.querySelector("[data-confirm=ok]")?.addEventListener("click", () => {
+    const run = confirmDialog?.onConfirm;
+    confirmDialog = null;
+    run?.();
+  });
+  scrim?.querySelector<HTMLElement>(".confirm-cancel")?.focus();
+}
+
+function finishRound(): void {
+  if (!active) return;
+  active.finishedAt = Date.now();
+  active.holes.forEach((h) => {
+    if (holeStrokes(h) > 0) h.holed = true;
+  });
+  const idx = rounds.findIndex((r) => r.id === active!.id);
+  if (idx >= 0) rounds[idx] = active;
+  else rounds.unshift(active);
+  playbackRound = active;
+  playbackHole = 18;
+  active = null;
+  stopGps();
+  screen = "playback";
+  render();
+}
+
+function renderHole(): void {
+  if (!active) {
+    screen = "setup";
+    render();
+    return;
+  }
+  const h = holeData();
+  const hs = active.holes[h.number - 1];
+  const trn = settings.tournamentMode;
+  const shotCount = holeShotTotal(hs);
+  app().innerHTML = `
+    <div class="hole-shell">
+      <header class="hole-header">
+          ${holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="icon-btn hole-gear" data-act="settings" aria-label="Settings">${GEAR}</button>`}
+          <div class="hole-nav">
+            <button class="hole-step" data-act="prev" aria-label="Previous hole">‹</button>
+            <button class="hole-num" data-act="holes" aria-label="Choose hole">${h.number}</button>
+            <button class="hole-step" data-act="next" aria-label="Next hole">›</button>
+            <span class="hole-par">PAR ${hs.par}</span>
+          </div>
+          <div class="hole-tools">
+            <button class="set-pin-pill" data-act="pin">${FLAG}<span>SET PIN</span></button>
+            ${trn ? `<button class="trn-pill" data-act="trn-hold" aria-label="Tournament mode on"><span class="hold"></span>TRN</button>` : ""}
+            <button class="score-chip" data-act="scorecard" aria-label="Open scorecard">${formatRel(scoreToPar(active))}</button>
+          </div>
+      </header>
+      <div class="map-pane ${shotEditorOpen ? "editing-shot" : ""} ${placeFocus ? "placing-focus" : ""}">
+        <canvas id="hole-canvas" aria-label="Hole map"></canvas>
+        <div id="target-card"></div>
+        <div class="hud-right" id="hud-right"></div>
+        <div class="bottom-left-stack">
+          <div id="last-shot" class="last-shot" hidden></div>
+          ${active.mode === "demo" ? `<button class="demo-chip" data-act="reset-demo">PREVIEW</button>` : ""}
+        </div>
+        <button class="gps-recenter" data-act="recenter" aria-label="Recenter map">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 19.2 19 12 15.4 4.8 19z" fill="currentColor"/></svg>
+        </button>
+        <div class="attrib">${settings.mapMode === "sat" ? "Google · OSM" : "© OpenStreetMap · ODbL"}</div>
+        <div id="gps-warn"></div>
+        ${placeShot && !placeFocus ? placePromptHtml() : ""}
+        ${placeFocus ? placeConfirmHtml() : ""}
+        ${shotEditorOpen ? `<div class="shot-adjust-hint">Slide map to adjust shot</div>` : ""}
+        <div id="club-strip" class="club-strip ${clubPicker ? "open" : ""}"></div>
+        <div class="dock" id="dock">
+          <button data-act="shots">${shotChipLabel(shotCount)}</button>
+          <div class="putt-step">
+            <button data-act="putt-minus" aria-label="Fewer putts">−</button>
+            <span id="putt-label">${puttCountLabel(hs.putts)}</span>
+            <button data-act="putt-plus" aria-label="More putts">+</button>
+          </div>
+          ${
+            holeEdit
+              ? `<button class="shot-cta add-shot ${placeShot ? "placing" : ""}" data-act="add-shot">+ Add Shot</button>`
+              : `<button class="shot-cta" data-act="shot">+ SHOT</button>`
+          }
+        </div>
+        ${holePicker ? holePickerHtml(h.number) : ""}
+        ${shotEditorOpen ? shotEditorHtml() : ""}
+      </div>
+      <aside class="companion" id="companion"></aside>
+      ${roundSheet ? roundSettingsHtml() : ""}
+    </div>`;
+
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({
+    canvas,
+    onChange: () => {
+      player = map?.getPlayer() ?? player;
+      target = map?.getTarget() ?? null;
+      const movedPin = map?.getPin();
+      if (movedPin && active) {
+        pinOverride = movedPin;
+        const hs = active.holes[active.currentHole - 1];
+        hs.pin = movedPin;
+        if (hs.putts > 0) relinkShots(hs);
+      }
+      updateHoleHud();
+      refreshDock();
+      refreshPlaceConfirm();
+      if (shotEditorOpen && selectedShotId && active) {
+        renumberHole(active.holes[active.currentHole - 1]);
+        refreshShotAdjustReadout();
+        map?.requestDraw();
+      }
+    },
+    onTileMissOffline: () => {
+      if (settings.mapMode === "sat") {
+        settings.mapMode = "vec";
+        toast("Offline — using vector map");
+        syncMap();
+        updateHoleHud();
+      }
+    },
+    onShotTap: (id) => openShotEditor(id),
+    onShotMoved: (id, at) => moveShotAt(id, at),
+    onPlaceShot: (at) => onMapPlaceTap(at),
+    onImagery: () => refreshAttrib(),
+  });
+  map.resize();
+  if (!player) player = { ...teeSpot(h) };
+  syncMap(true);
+  updateHoleHud();
+  bindHole();
+  if (shotEditorOpen && selectedShotId) focusSelectedShot(!shotAdjustSnap);
+  shotAdjustSnap = false;
+  if (active.mode === "live") startGps();
+}
+
+function holePickerHtml(current: number): string {
+  const cell = (n: number): string => {
+    const hole = course().holes[n - 1];
+    const hs = active!.holes[n - 1];
+    const strokes = holeStrokes(hs);
+    const diff = strokes - hs.par;
+    const badge =
+      strokes > 0 && diff === -1
+        ? `<span class="pick-badge birdie">${strokes}</span>`
+        : strokes > 0 && diff === 1
+          ? `<span class="pick-badge bogey">${strokes}</span>`
+          : strokes > 0 && diff <= -2
+            ? `<span class="pick-badge eagle">${strokes}</span>`
+            : strokes > 0 && diff >= 2
+              ? `<span class="pick-badge dbl">${strokes}</span>`
+              : "";
+    return `<button class="pick-cell ${n === current ? "sel" : ""}" data-jump="${n}">
+      <strong>${n}</strong>
+      <span>P${hs.par} · ${holeYardage(hole, active!.teeId)}y</span>
+      ${badge}
+    </button>`;
+  };
+  const grid = (from: number): string =>
+    Array.from({ length: 9 }, (_, i) => cell(from + i)).join("");
+  return `<div class="picker-scrim" data-act="close-picker"></div>
+    <div class="hole-picker" role="dialog" aria-label="Choose hole">
+      <div class="pick-label">Front 9</div>
+      <div class="pick-grid">${grid(1)}</div>
+      <div class="pick-label">Back 9</div>
+      <div class="pick-grid">${grid(10)}</div>
+    </div>`;
+}
+
+function syncMap(fit = false): void {
+  if (!map || !active) return;
+  const h = holeData();
+  const header = 12;
+  const sheet = document.querySelector<HTMLElement>(".shot-editor");
+  const dock = sheet ? Math.ceil(sheet.getBoundingClientRect().height) + 36 : 78;
+  map.setScene({
+    course: course(),
+    hole: h,
+    pin: currentPin(),
+    player: player ?? teeSpot(h),
+    target,
+    mode: settings.mapMode,
+    demoDrag: active.mode === "demo",
+    shots: active.holes[h.number - 1].shots,
+    fit,
+    fitAnchor: teeSpot(h),
+    frameTop: header,
+    frameBottom: dock,
+    view: "hole",
+    selectedShotId,
+    moveShotId,
+    placeMode: mapPlaceArmed(),
+    placeFocus,
+    placeHold: !shotEditorOpen && !holeEdit && !placeShot && !placeFocus && !moveShotId && !roundSheet && !holePicker && !clubPicker,
+  });
+}
+
+function mapPlaceArmed(): boolean {
+  return placeShot || (clubPicker && !holeEdit);
+}
+
+function placePromptHtml(): string {
+  const copy = holeEdit ? "Tap map to place shot" : "Tap anywhere on the hole to zoom in";
+  return `<div class="place-prompt"><span>${copy} · </span><button data-act="cancel-place">Cancel</button></div>`;
+}
+
+function placeYardageText(): string {
+  if (!map || !active) return "";
+  const at = map.getCenter();
+  const pin = currentPin();
+  const hole = holeData();
+  if (pointInPolygon(at, hole.greenPolygon)) {
+    const feet = Math.max(1, Math.round(yardsBetween(at, pin) * 3));
+    return `${feet} ft to pin`;
+  }
+  const toPin = yardsBetween(at, pin);
+  const unit = unitSuffix(settings.units);
+  return `${formatYards(toPin, settings.units)} ${unit} to pin`;
+}
+
+function placeConfirmHtml(): string {
+  return `<div class="place-confirm">
+    <span id="place-yards">${esc(placeYardageText())}</span>
+    <div class="place-confirm-row">
+      <button data-act="cancel-place">Cancel</button>
+      <button class="place-here" data-act="place-here">Place Shot Here</button>
+    </div>
+  </div>`;
+}
+
+function refreshPlaceConfirm(): void {
+  const label = document.getElementById("place-yards");
+  if (label) label.textContent = placeYardageText();
+}
+
+function onMapPlaceTap(at: LatLng): void {
+  if (holeEdit) {
+    placeEditedShot(at);
+    return;
+  }
+  beginShotPlaceFocus(at);
+}
+
+function beginShotPlaceFocus(at: LatLng): void {
+  if (!map) return;
+  placeFocus = true;
+  placeShot = true;
+  clubPicker = false;
+  document.querySelector(".toast")?.remove();
+  document.querySelector(".map-pane")?.classList.add("placing-focus");
+  syncMap();
+  map.beginPlaceFocus(at);
+  syncPlacePrompt();
+  updateHoleHud();
+}
+
+function confirmPlaceShot(): void {
+  if (!map || !placeFocus) return;
+  const at = map.getCenter();
+  placeEditedShot(at);
+}
+
+function placedShotLie(at: LatLng, hs: HoleScore): Shot["lie"] {
+  const hole = holeData(hs.number);
+  if (pointInPolygon(at, hole.greenPolygon)) return "green";
+  if (swingsOf(hs).length === 0 && yardsBetween(at, teeSpot(hole)) < 18) return "tee";
+  return "fairway";
+}
+
+function suggestedTeeClub(hs: HoleScore): string {
+  if (hs.par !== 3) return "Dr";
+  const hole = holeData(hs.number);
+  return suggestClub(Math.max(1, yardsBetween(teeSpot(hole), hs.pin)), settings.clubs, "tee");
+}
+
+function suggestedPlacedClub(at: LatLng, lie: Shot["lie"], hs: HoleScore): string {
+  if (swingsOf(hs).length === 0 || lie === "tee") return suggestedTeeClub(hs);
+  return suggestClub(Math.max(1, yardsBetween(at, hs.pin)), settings.clubs, lie);
+}
+
+function syncPlacePrompt(): void {
+  const pane = document.querySelector(".map-pane");
+  if (!pane) return;
+  pane.querySelector(".place-prompt")?.remove();
+  pane.querySelector(".place-confirm")?.remove();
+  pane.classList.toggle("placing-focus", placeFocus);
+  if (placeFocus) {
+    pane.insertAdjacentHTML("beforeend", placeConfirmHtml());
+    pane.querySelector("[data-act=cancel-place]")?.addEventListener("click", () => cancelPlaceShot());
+    pane.querySelector("[data-act=place-here]")?.addEventListener("click", () => confirmPlaceShot());
+    return;
+  }
+  if (!placeShot) return;
+  pane.insertAdjacentHTML("beforeend", placePromptHtml());
+  pane.querySelector("[data-act=cancel-place]")?.addEventListener("click", () => cancelPlaceShot());
+}
+
+function cancelPlaceShot(): void {
+  placeShot = false;
+  placeFocus = false;
+  map?.cancelPlaceFocus();
+  if (!holeEdit) clubPicker = false;
+  render();
+}
+
+function refreshDock(): void {
+  if (!active || screen !== "hole") return;
+  const hs = active.holes[active.currentHole - 1];
+  const shotCount = holeShotTotal(hs);
+  const shotsBtn = document.querySelector("[data-act=shots]");
+  if (shotsBtn) shotsBtn.textContent = shotChipLabel(shotCount);
+  const putt = document.getElementById("putt-label");
+  if (putt) putt.textContent = puttCountLabel(hs.putts);
+  const chip = document.querySelector(".hole-header .score-chip");
+  if (chip) chip.textContent = formatRel(scoreToPar(active));
+  refreshAttrib();
+  refreshLastShot();
+  const cta = document.querySelector(".shot-cta");
+  if (cta) cta.textContent = holeEdit ? "+ Add Shot" : "+ SHOT";
+}
+
+function shotChipLabel(count: number): string {
+  return `${count} SHOT${count === 1 ? "" : "S"}`;
+}
+
+function refreshLastShot(): void {
+  const el = document.getElementById("last-shot");
+  if (!el || !active || !player) return;
+  const swings = swingsOf(active.holes[active.currentHole - 1]);
+  const last = swings[swings.length - 1];
+  if (!last) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  const yards = formatYards(yardsBetween(last.start, player), settings.units);
+  const unit = unitSuffix(settings.units);
+  el.hidden = false;
+  el.innerHTML = `<span class="last-shot-top"><span class="last-dot"></span><span class="last-shot-label">Last shot</span></span><strong>${yards} ${unit}</strong>`;
+}
+
+function updateHoleHud(): void {
+  if (!map || !active || screen !== "hole") return;
+  const hud = map.hud();
+  if (!hud) return;
+  const trn = settings.tournamentMode;
+  const units = settings.units;
+  const stale = active.mode === "live" && lastFixAt > 0 && Date.now() - lastFixAt > 10000;
+  const dim = stale ? "yard-dim" : "";
+  const showPlays = !trn && settings.playsLike;
+  const plays = (yards: number, from: LatLng, to: LatLng): string => {
+    if (!showPlays || !wind) return "";
+    const p = playsLikeYards(yards, bearingDeg(from, to), wind.speedMph, wind.directionFromDeg);
+    return `<div class="plays">PLAYS ${formatYards(p, units)}</div>`;
+  };
+  const card = document.getElementById("target-card");
+  if (card) {
+    if (hud.carry != null && hud.toGreen != null && player && target) {
+      card.innerHTML = `
+        <div class="target-card ${dim}">
+          <button class="card-x" data-act="clear-target" aria-label="Dismiss target">×</button>
+          <div class="lbl">TO GREEN</div>
+          <div class="gps-k">GPS</div>
+          <div class="gps">${formatYards(hud.toGreen, units)}</div>
+          ${plays(hud.toGreen, target, currentPin())}
+          <div class="card-rule"></div>
+          <div class="lbl">CARRY</div>
+          <div class="gps-k">GPS</div>
+          <div class="gps">${formatYards(hud.carry, units)}</div>
+          ${plays(hud.carry, player, target)}
+        </div>`;
+      card.querySelector("[data-act=clear-target]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        target = null;
+        map?.setTarget(null);
+        updateHoleHud();
+      });
+    } else card.innerHTML = "";
+  }
+  const right = document.getElementById("hud-right");
+  if (right) {
+    const windBtn =
+      !trn && settings.playsLike && wind
+        ? `<button class="util wind" data-act="wind">${windArrow(wind.directionFromDeg, player ? bearingDeg(player, currentPin()) : 0)} ${Math.round(wind.speedMph)} MPH</button>`
+        : "";
+    right.innerHTML = `
+      ${windBtn}
+      <div class="fmb ${dim}">
+        <div class="lbl">BACK</div>
+        <div class="bf">${formatYards(hud.back, units)}</div>
+        <div class="lbl">MID</div>
+        <div class="mid">${formatYards(hud.middle, units)}</div>
+        <div class="lbl">FRONT</div>
+        <div class="bf">${formatYards(hud.front, units)}</div>
+      </div>
+      <button class="util green-btn" data-act="green">${FLAG_GREEN}<span>GREEN</span></button>`;
+    right.querySelector("[data-act=green]")?.addEventListener("click", () => openGreenView());
+  }
+  const strip = document.getElementById("club-strip");
+  if (strip) {
+    strip.classList.toggle("open", clubPicker);
+    if (!clubPicker) strip.innerHTML = "";
+    else {
+      const lie = player ? detectLie(player, holeData(), course()) : "tee";
+      const remain = player ? yardsBetween(player, currentPin()) : 150;
+      const first = !active || swingsOf(active.holes[active.currentHole - 1]).length === 0;
+      const holeScore = active?.holes[active.currentHole - 1];
+      const suggested = (first || lie === "tee") && holeScore ? suggestedTeeClub(holeScore) : suggestClub(remain, settings.clubs, lie);
+      strip.innerHTML = `<div class="club-strip-bar"><button class="tap-map" data-act="tap-map" aria-label="Tap map to place shot"><span>Tap map</span> <span>to place</span> <span>shot</span></button></div><i class="club-strip-rule" aria-hidden="true"></i><div class="club-chips">${bagClubs()
+        .map((c) => `<button class="${c.name === suggested ? "suggested" : ""}" data-club="${esc(c.name)}">${esc(clubLabel(c.name))}</button>`)
+        .join("")}</div>`;
+      strip.querySelector("[data-act=tap-map]")?.addEventListener("click", () => {
+        placeShot = true;
+        placeFocus = false;
+        clubPicker = true;
+        syncPlacePrompt();
+        syncMap();
+        updateHoleHud();
+      });
+      strip.querySelectorAll<HTMLElement>("[data-club]").forEach((el) => {
+        el.addEventListener("click", () => logShot(el.dataset.club || "7i"));
+      });
+      const chips = strip.querySelector<HTMLElement>(".club-chips");
+      centerClubChip(chips, chips?.querySelector<HTMLElement>("button.suggested") ?? null);
+    }
+  }
+  syncPlacePrompt();
+  refreshLastShot();
+  renderCompanion(hud, dim);
+  const warn = document.getElementById("gps-warn");
+  if (warn) {
+    if (active.mode === "live" && gpsError) warn.innerHTML = `<div class="gps-warn">${esc(gpsError)}</div>`;
+    else if (stale) warn.innerHTML = `<div class="gps-warn">Last fix ${Math.round((Date.now() - lastFixAt) / 1000)} s ago</div>`;
+    else if (active.mode === "live" && gps && gps.accuracy > 15)
+      warn.innerHTML = `<div class="gps-warn">GPS ±${Math.round(gps.accuracy)} m</div>`;
+    else warn.innerHTML = "";
+  }
+}
+
+function renderCompanion(hud: NonNullable<ReturnType<HoleMap["hud"]>>, dim: string): void {
+  const comp = document.getElementById("companion");
+  if (!comp || !active || !map) return;
+  const hs = active.holes[active.currentHole - 1];
+  const shotCount = hs.shots.filter((s) => !s.putt).length;
+  const units = settings.units;
+  const u = unitSuffix(units);
+  const trn = settings.tournamentMode;
+  const showPlays = !trn && settings.playsLike;
+  const playsMid =
+    showPlays && wind && player
+      ? playsLikeYards(hud.middle, bearingDeg(player, currentPin()), wind.speedMph, wind.directionFromDeg)
+      : null;
+  const windLine =
+    showPlays && wind && player
+      ? `<div class="row-between"><span>${windArrow(wind.directionFromDeg, bearingDeg(player, currentPin()))} ${Math.round(wind.speedMph)} mph ${windRelativeLabel(bearingDeg(player, currentPin()), wind.directionFromDeg)}</span><strong class="plays" style="color:var(--accent-teal)">Plays ${formatYards(playsMid ?? hud.middle, units)}</strong></div>`
+      : "";
+  const carryBlock =
+    hud.carry != null && hud.toGreen != null && player && target
+      ? `<div class="split">
+          <div><div class="lbl">PLAYER → TARGET</div><div class="big">${formatYards(hud.carry, units)}<small> ${u}</small></div>${!showPlays || !wind ? "" : `<div class="plays">Plays ${formatYards(playsLikeYards(hud.carry, bearingDeg(player, target), wind.speedMph, wind.directionFromDeg), units)}</div>`}</div>
+          <div><div class="lbl">TARGET → GREEN</div><div class="big">${formatYards(hud.toGreen, units)}<small> ${u}</small></div>${!showPlays || !wind ? "" : `<div class="plays">Plays ${formatYards(playsLikeYards(hud.toGreen, bearingDeg(target, currentPin()), wind.speedMph, wind.directionFromDeg), units)}</div>`}</div>
+        </div>`
+      : `<p class="note">Tap the fairway to measure a target.</p>`;
+  comp.innerHTML = `
+    <div class="row-between">
+      <div>
+        <p class="rail-title">${esc(course().displayName)}</p>
+        <p class="rail-sub">${esc(teeShortName(tee()))} Tees · ${tee().totalYardage.toLocaleString()} yd · Par ${course().par}</p>
+      </div>
+      <span class="gps-pill">${active.mode === "demo" ? "PREVIEW" : gps ? "GPS" : "GPS …"}</span>
+    </div>
+    <section class="card">
+      <div class="fmb-rail ${dim}">
+        <div><div class="note">FRONT</div><div class="bf">${formatYards(hud.front, units)}</div></div>
+        <div><div class="note">MIDDLE</div><div class="mid">${formatYards(hud.middle, units)}</div></div>
+        <div><div class="note">BACK</div><div class="bf">${formatYards(hud.back, units)}</div></div>
+      </div>
+      ${windLine}
+    </section>
+    <section class="card">${carryBlock}</section>
+    <div class="actions">
+      <button data-act="green">Green View</button>
+      <button data-act="shots">${shotCount} Shots</button>
+      <button data-act="scorecard">Scorecard</button>
+      <button data-act="finish">Finish</button>
+    </div>`;
+  comp.querySelector("[data-act=green]")?.addEventListener("click", () => openGreenView());
+  comp.querySelector("[data-act=shots]")?.addEventListener("click", () => {
+    shotsHole = active!.currentHole;
+    screen = "shots";
+    render();
+  });
+  comp.querySelector("[data-act=scorecard]")?.addEventListener("click", () => {
+    screen = "scorecard";
+    render();
+  });
+  comp.querySelector("[data-act=finish]")?.addEventListener("click", () => askFinishRound());
+}
+
+function refreshAttrib(): void {
+  const attrib = document.querySelector(".attrib");
+  if (!attrib) return;
+  attrib.textContent = settings.mapMode === "sat" ? (map?.imageryAttribution() ?? "Google · OSM") : "© OpenStreetMap · ODbL";
+}
+
+
+function lockPinAtGps(): void {
+  if (!active) return;
+  if (!player) {
+    toast(active.mode === "live" ? "Waiting for GPS" : "Waiting for position");
+    return;
+  }
+  if (!onGreenFringe(player, 5)) {
+    toast("Move onto the green or drag the flag");
+    return;
+  }
+  pinOverride = { ...player };
+  const pinned = active.holes[active.currentHole - 1];
+  pinned.pin = { ...player };
+  if (pinned.putts > 0) relinkShots(pinned);
+  persist();
+  if (screen === "green") syncGreen();
+  else {
+    syncMap();
+    updateHoleHud();
+  }
+  const weak =
+    active.mode === "live" &&
+    (!gps || gps.accuracy > 15 || (lastFixAt > 0 && Date.now() - lastFixAt > 10000));
+  toast(weak ? "Pin set · weak GPS" : "Pin set to your location");
+}
+
+function holesThru(round: Round): number {
+  return round.holes.filter((h) => holeStrokes(h) > 0).length;
+}
+
+function sheetTeeDot(teeSet: { id: string; color: string }): string {
+  const spec: Record<string, string> = {
+    gold: "#D9A93A",
+    blue: "#3B82F6",
+    white: "#F5F8FB",
+    green: "#22C55E",
+  };
+  return spec[teeSet.id] ?? teeDotColor(teeSet as Parameters<typeof teeDotColor>[0]);
+}
+
+function sgReadout(bench: SgBenchmark): string {
+  return bench === "pga" ? "PGA" : `${bench} HCP`;
+}
+
+function roundSettingsHtml(): string {
+  if (!active) return "";
+  const tees = course().teeSets;
+  const activeTee = tee();
+  const rel = formatRel(scoreToPar(active));
+  const thru = holesThru(active);
+  const playsDisabled = settings.tournamentMode;
+  return `
+    <div class="sheet-scrim" data-act="close-sheet"></div>
+    <section class="round-sheet" role="dialog" aria-modal="true" aria-label="Round and Settings">
+      <div class="sheet-drag" data-sheet-drag>
+        <div class="sheet-grab" aria-hidden="true"><i></i></div>
+        <div class="sheet-head">
+          <button class="sheet-done" data-act="close-sheet" aria-label="Close Round & Settings">✕ Done</button>
+          <div class="sheet-title">
+            <strong>Round & Settings</strong>
+            <span>${esc(course().displayName)}</span>
+          </div>
+          <div class="sheet-capsule-safe" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div class="sheet-body">
+        <div class="sheet-section">
+          <div class="sheet-kicker"><span>CURRENT ROUND</span><span>Hole ${active.currentHole} of 18</span></div>
+          <div class="sheet-card">
+            <button class="sheet-score" data-act="scorecard">
+              <span class="sheet-badge">${esc(rel)}</span>
+              <span class="sheet-score-copy">
+                <strong>Scorecard</strong>
+                <span>Thru ${thru} · View & edit holes</span>
+              </span>
+              <span class="sheet-chevron" aria-hidden="true">›</span>
+            </button>
+            <div class="sheet-actions">
+              <button class="sheet-end" data-act="end-hole">End Hole ${active.currentHole} →</button>
+              <button class="sheet-finish" data-act="finish-round">
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6.5 20.5V4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8 5h10.2l-2.6 3.6L18.2 12.2H8z" fill="currentColor"/></svg>
+                <span>Finish Round</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="sheet-section">
+          <div class="sheet-kicker"><span>ROUND SETUP</span></div>
+          <div class="sheet-card">
+            <div class="sheet-block">
+              <div class="sheet-line">
+                <strong>Active Tee Box</strong>
+                <span class="sheet-readout" id="tee-readout">${esc(teeShortName(activeTee))} · ${activeTee.totalYardage.toLocaleString()} yd</span>
+              </div>
+              <div class="sheet-tees" role="group" aria-label="Active tee box">
+                ${tees
+                  .map(
+                    (t) =>
+                      `<button class="${t.id === active!.teeId ? "active" : ""}" data-tee="${esc(t.id)}"><i style="background:${sheetTeeDot(t)}"></i>${esc(teeShortName(t))}</button>`,
+                  )
+                  .join("")}
+              </div>
+            </div>
+            <div class="sheet-line sheet-toggle">
+              <div>
+                <strong>Preview Mode</strong>
+                <span>Explore holes without live GPS</span>
+              </div>
+              <button class="switch ${active.mode === "demo" ? "on" : ""}" data-act="demo" aria-pressed="${active.mode === "demo"}" aria-label="Preview Mode"><i></i></button>
+            </div>
+          </div>
+        </div>
+        <div class="sheet-section">
+          <div class="sheet-kicker"><span>MAP & ANALYTICS</span></div>
+          <div class="sheet-card">
+            <div class="sheet-line sheet-map">
+              <strong>Map Style</strong>
+              <div class="sheet-seg" role="group" aria-label="Map style">
+                <button class="${settings.mapMode === "sat" ? "active" : ""}" data-act="map-sat">Satellite</button>
+                <button class="${settings.mapMode === "vec" ? "active" : ""}" data-act="map-vec">Vector (Offline)</button>
+              </div>
+            </div>
+            <div class="sheet-line sheet-toggle ${playsDisabled ? "is-disabled" : ""}">
+              <div>
+                <strong>Plays-Like & Wind</strong>
+                <span>Wind-adjusted yardages</span>
+              </div>
+              <button class="switch ${settings.playsLike && !playsDisabled ? "on" : ""}" data-act="plays" aria-pressed="${settings.playsLike}" aria-label="Plays-Like and Wind" ${playsDisabled ? "disabled" : ""}><i></i></button>
+            </div>
+            <div class="sheet-line sheet-toggle">
+              <div>
+                <strong>Tournament Mode <em>USGA 4.3</em></strong>
+                <span>Hides Plays-Like & wind</span>
+              </div>
+              <button class="switch ${settings.tournamentMode ? "on" : ""}" data-act="trn" aria-pressed="${settings.tournamentMode}" aria-label="Tournament Mode"><i></i></button>
+            </div>
+            <div class="sheet-block sheet-bench">
+              <div class="sheet-line">
+                <strong>Strokes Gained Benchmark</strong>
+                <span class="sheet-readout teal">${esc(sgReadout(settings.sgBenchmark))}</span>
+              </div>
+              <div class="sheet-bench-seg" role="group" aria-label="Strokes Gained benchmark">
+                ${(["pga", "0", "5", "10", "15", "20"] as SgBenchmark[])
+                  .map((b) => `<button class="${settings.sgBenchmark === b ? "active" : ""}" data-bench="${b}">${b === "pga" ? "PGA" : b}</button>`)
+                  .join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+        <footer class="sheet-about">
+          <div class="sheet-about-mark"><img src="./talon-mark-tight.png" width="48" height="48" alt="" /></div>
+          <strong>Talon</strong>
+          <span>Golf GPS · v1.5</span>
+          <p>Stockton & Lodi 3-Course Pack</p>
+          <p>Spanos · Micke Grove · Swenson</p>
+        </footer>
+      </div>
+    </section>`;
+}
+
+function bindHole(): void {
+  app().querySelector("[data-act=settings]")?.addEventListener("click", () => {
+    roundSheet = true;
+    render();
+  });
+  app().querySelector("[data-act=scorecard]")?.addEventListener("click", () => {
+    roundSheet = false;
+    screen = "scorecard";
+    render();
+  });
+  app().querySelector("[data-act=pin]")?.addEventListener("click", () => lockPinAtGps());
+  bindRoundSheet();
+  app().querySelector("[data-act=prev]")?.addEventListener("click", () => changeHole(-1));
+  app().querySelector("[data-act=next]")?.addEventListener("click", () => changeHole(1));
+  app().querySelector("[data-act=holes]")?.addEventListener("click", () => {
+    holePicker = !holePicker;
+    render();
+  });
+  app().querySelector("[data-act=close-picker]")?.addEventListener("click", () => {
+    holePicker = false;
+    render();
+  });
+  app().querySelector("[data-act=recenter]")?.addEventListener("click", () => {
+    map?.recenter();
+  });
+  app().querySelectorAll<HTMLElement>("[data-jump]").forEach((el) => {
+    el.addEventListener("click", () => jumpHole(Number(el.dataset.jump)));
+  });
+  app().querySelector("[data-act=shot]")?.addEventListener("click", () => openClubPicker());
+  app().querySelector("[data-act=add-shot]")?.addEventListener("click", () => openClubPicker());
+  app().querySelector("[data-act=cancel-place]")?.addEventListener("click", () => cancelPlaceShot());
+  app().querySelector("[data-act=place-here]")?.addEventListener("click", () => confirmPlaceShot());
+  app().querySelector("[data-act=edit-back]")?.addEventListener("click", () => exitHoleEdit());
+  app().querySelector("[data-act=shots]")?.addEventListener("click", () => {
+    if (!active) return;
+    const swings = swingsOf(active.holes[active.currentHole - 1]);
+    const last = swings[swings.length - 1];
+    if (!last) {
+      toast("Log a shot first");
+      return;
+    }
+    openShotEditor(last.id);
+  });
+  bindShotEditor();
+  syncSheetFocus();
+  app().querySelector("[data-act=putt-minus]")?.addEventListener("click", () => bumpPutts(-1));
+  app().querySelector("[data-act=putt-plus]")?.addEventListener("click", () => bumpPutts(1));
+  app().querySelector("[data-act=reset-demo]")?.addEventListener("click", () => {
+    player = { ...teeSpot() };
+    target = null;
+    clubPicker = false;
+    syncMap();
+    updateHoleHud();
+    refreshDock();
+  });
+  const pill = app().querySelector<HTMLElement>("[data-act=trn-hold]");
+  if (pill) {
+    const start = () => {
+      holdStart = performance.now();
+      const bar = pill.querySelector<HTMLElement>(".hold");
+      const tick = () => {
+        const p = Math.min(1, (performance.now() - holdStart) / 1500);
+        if (bar) bar.style.transform = `scaleX(${p})`;
+        if (p >= 1) {
+          settings.tournamentMode = false;
+          toast("Tournament Mode off");
+          render();
+          return;
+        }
+        holdTimer = requestAnimationFrame(tick);
+      };
+      holdTimer = requestAnimationFrame(tick);
+    };
+    const stop = () => {
+      cancelAnimationFrame(holdTimer);
+      const bar = pill.querySelector<HTMLElement>(".hold");
+      if (bar) bar.style.transform = "scaleX(0)";
+    };
+    pill.addEventListener("pointerdown", start);
+    pill.addEventListener("pointerup", stop);
+    pill.addEventListener("pointerleave", stop);
+  }
+}
+
+let sheetWasOpen = false;
+let sheetScrollTop = 0;
+
+function closeRoundSheet(): void {
+  const body = app().querySelector<HTMLElement>(".sheet-body");
+  if (body) sheetScrollTop = body.scrollTop;
+  roundSheet = false;
+  render();
+}
+
+function syncSheetFocus(): void {
+  if (roundSheet && !sheetWasOpen) {
+    sheetScrollTop = 0;
+    app().querySelector<HTMLElement>(".sheet-done")?.focus();
+  } else if (roundSheet) {
+    const body = app().querySelector<HTMLElement>(".sheet-body");
+    if (body) body.scrollTop = sheetScrollTop;
+  } else if (sheetWasOpen) {
+    app().querySelector<HTMLElement>(".hole-gear")?.focus();
+  }
+  sheetWasOpen = roundSheet;
+}
+
+function bindSheetDrag(
+  sheet: HTMLElement,
+  body: HTMLElement,
+  zone: HTMLElement,
+  close: () => void = closeRoundSheet,
+  threshold = 80,
+): void {
+  let pointerId: number | null = null;
+  let startY = 0;
+  let startT = 0;
+  let lastY = 0;
+  let lastT = 0;
+  let dragging = false;
+  let fromBody = false;
+
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const setOffset = (y: number) => {
+    sheet.style.setProperty("--sheet-y", `${Math.max(0, y)}px`);
+  };
+
+  const finish = (dismiss: boolean) => {
+    sheet.classList.remove("dragging");
+    if (dismiss) {
+      sheet.classList.add("closing");
+      const finishClose = () => close();
+      if (reduced) finishClose();
+      else window.setTimeout(finishClose, 180);
+      return;
+    }
+    setOffset(0);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (pointerId !== e.pointerId) return;
+    const dy = e.clientY - startY;
+    if (!dragging) {
+      if (fromBody && body.scrollTop > 0) {
+        pointerId = null;
+        return;
+      }
+      if (dy < 8) return;
+      dragging = true;
+      sheet.classList.add("dragging");
+      zone.setPointerCapture?.(e.pointerId);
+    }
+    e.preventDefault();
+    setOffset(dy);
+    lastY = e.clientY;
+    lastT = performance.now();
+  };
+
+  const onUp = (e: PointerEvent) => {
+    if (pointerId !== e.pointerId) return;
+    const dy = Math.max(0, e.clientY - startY);
+    const dt = Math.max(1, performance.now() - lastT);
+    const velocity = (e.clientY - lastY) / dt;
+    const flick = dy / Math.max(1, performance.now() - startT);
+    const wasDragging = dragging;
+    pointerId = null;
+    dragging = false;
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+    if (!wasDragging) return;
+    finish(dy > threshold || velocity > 0.5 || flick > 0.5);
+  };
+
+  const arm = (e: PointerEvent, bodyPull: boolean) => {
+    if (e.button != null && e.button !== 0) return;
+    if (bodyPull && body.scrollTop > 0) return;
+    if ((e.target as HTMLElement).closest("button, a, input")) return;
+    pointerId = e.pointerId;
+    startY = e.clientY;
+    startT = performance.now();
+    lastY = e.clientY;
+    lastT = performance.now();
+    dragging = false;
+    fromBody = bodyPull;
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  zone.addEventListener("pointerdown", (e) => arm(e, false));
+  body.addEventListener("pointerdown", (e) => arm(e, true));
+}
+
+function bindRoundSheet(): void {
+  if (!roundSheet || !active) return;
+  app().querySelectorAll("[data-act=close-sheet]").forEach((el) => {
+    el.addEventListener("click", () => closeRoundSheet());
+  });
+  const sheet = app().querySelector<HTMLElement>(".round-sheet");
+  const body = app().querySelector<HTMLElement>(".sheet-body");
+  const zone = app().querySelector<HTMLElement>("[data-sheet-drag]");
+  if (sheet && body && zone) bindSheetDrag(sheet, body, zone);
+  app().querySelector(".round-sheet [data-act=scorecard]")?.addEventListener("click", () => {
+    roundSheet = false;
+    screen = "scorecard";
+    render();
+  });
+  app().querySelector("[data-act=end-hole]")?.addEventListener("click", () => endCurrentHole());
+  app().querySelector("[data-act=finish-round]")?.addEventListener("click", () => askFinishRound());
+  app().querySelector("[data-act=map-sat]")?.addEventListener("click", () => {
+    settings.mapMode = "sat";
+    persist();
+    syncMap();
+    refreshAttrib();
+    render();
+  });
+  app().querySelector("[data-act=map-vec]")?.addEventListener("click", () => {
+    settings.mapMode = "vec";
+    persist();
+    syncMap();
+    refreshAttrib();
+    render();
+  });
+  app().querySelector("[data-act=plays]")?.addEventListener("click", () => {
+    if (settings.tournamentMode) return;
+    settings.playsLike = !settings.playsLike;
+    persist();
+    render();
+  });
+  app().querySelector(".round-sheet [data-act=trn]")?.addEventListener("click", () => {
+    settings.tournamentMode = !settings.tournamentMode;
+    persist();
+    render();
+  });
+  app().querySelectorAll<HTMLElement>(".round-sheet [data-bench]").forEach((el) => {
+    el.addEventListener("click", () => {
+      settings.sgBenchmark = el.dataset.bench as SgBenchmark;
+      persist();
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>(".round-sheet [data-tee]").forEach((el) => {
+    el.addEventListener("click", () => {
+      if (!active) return;
+      active.teeId = el.dataset.tee || active.teeId;
+      prefs.teeId = active.teeId;
+      const t = tee();
+      active.holes.forEach((h, i) => {
+        h.par = resolvePar(course().holes[i], t);
+      });
+      if (active.mode === "demo") player = { ...teeSpot() };
+      target = null;
+      persist();
+      render();
+    });
+  });
+  app().querySelector("[data-act=demo]")?.addEventListener("click", () => {
+    if (!active) return;
+    active.mode = active.mode === "demo" ? "live" : "demo";
+    prefs.mode = active.mode;
+    if (active.mode === "demo") {
+      stopGps();
+      player = { ...teeSpot() };
+    } else {
+      player = null;
+      target = null;
+      gps = null;
+      lastFixAt = 0;
+      startGps();
+    }
+    persist();
+    render();
+  });
+}
+
+function endCurrentHole(): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  if (holeStrokes(hs) > 0) hs.holed = true;
+  roundSheet = false;
+  if (active.currentHole >= 18) {
+    persist();
+    toast("Hole 18 closed");
+    render();
+    return;
+  }
+  jumpHole(active.currentHole + 1);
+}
+
+function changeHole(dir: number): void {
+  if (!active) return;
+  let n = active.currentHole + dir;
+  if (n < 1) n = 18;
+  if (n > 18) n = 1;
+  jumpHole(n);
+}
+
+function jumpHole(n: number): void {
+  if (!active) return;
+  selectedShotId = null;
+  moveShotId = null;
+  shotEditorOpen = false;
+  const hs = active.holes[active.currentHole - 1];
+  if (holeStrokes(hs) > 0) hs.holed = true;
+  active.currentHole = n;
+  pinOverride = null;
+  target = null;
+  approachTarget = null;
+  roundSheet = false;
+  clubPicker = false;
+  placeShot = false;
+  placeFocus = false;
+  holePicker = false;
+  player = active.mode === "demo" ? { ...teeSpot() } : player;
+  render();
+}
+
+function openClubPicker(): void {
+  shotEditorOpen = false;
+  selectedShotId = null;
+  placeShot = false;
+  placeFocus = false;
+  clubPicker = true;
+  syncMap();
+  updateHoleHud();
+}
+
+function logShot(club: string): void {
+  if (!active) return;
+  if (active.mode === "live" && !liveFixUsable()) {
+    toast("Waiting for GPS fix — tap map to place shot");
+    return;
+  }
+  if (!player) return;
+  const hs = active.holes[active.currentHole - 1];
+  const start = { ...player };
+  const lie = swingsOf(hs).length === 0 ? "tee" : detectLie(start, holeData(), course());
+  const shot: Shot = {
+    id: uid(),
+    hole: active.currentHole,
+    index: 1,
+    start,
+    end: { ...start },
+    origin: { ...start },
+    club,
+    lie,
+    endLie: lie,
+    distanceYards: 0,
+    startToPin: yardsBetween(start, currentPin()),
+    penalty: 0,
+  };
+  hs.shots.push(shot);
+  renumberHole(hs);
+  clubPicker = false;
+  moveShotId = null;
+  persist();
+  render();
+  toast(`Shot ${shot.index} · ${clubLabel(club)} logged`);
+}
+
+function moveShotAt(id: string, at: LatLng): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  const shot = hs.shots.find((s) => s.id === id);
+  if (!shot) return;
+  shot.start = { ...at };
+  shot.origin = { ...at };
+  if (shot.lie !== "tee") shot.lie = detectLie(at, holeData(), course());
+  renumberHole(hs);
+  persist();
+  syncMap();
+  refreshDock();
+  if (shotEditorOpen && selectedShotId === id) {
+    refreshShotAdjustReadout();
+    return;
+  }
+  if (moveShotId === id) {
+    moveShotId = null;
+    openShotEditor(id);
+  }
+}
+
+function bumpPutts(delta: number): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  player = map?.getPlayer() ?? player;
+  if (delta > 0) {
+    materializeMissingPutts(hs);
+    writePuttShot(hs, nextPuttSpot(loggedPutts(hs).map((s) => s.start)));
+    hs.putts = loggedPutts(hs).length;
+  } else if (delta < 0) {
+    hs.putts = Math.max(0, hs.putts - 1);
+    const putts = loggedPutts(hs);
+    while (putts.length > hs.putts) {
+      const last = putts.pop();
+      if (last) hs.shots = hs.shots.filter((s) => s.id !== last.id);
+    }
+    relinkPuttShots(hs);
+  }
+  persist();
+  syncMap();
+  refreshDock();
+}
+
+function openEditShot(id: string, holeNo: number): void {
+  if (!active) return;
+  active.currentHole = holeNo;
+  openShotEditor(id);
+}
+
+function openShotEditor(id: string): void {
+  if (!active) return;
+  const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === id);
+  if (!shot || shot.putt) return;
+  const switching = shotEditorOpen && Boolean(map) && screen === "hole" && Boolean(document.querySelector(".shot-editor"));
+  selectedShotId = id;
+  shotEditorOpen = true;
+  clubPicker = false;
+  moveShotId = null;
+  holePicker = false;
+  screen = "hole";
+  if (switching) {
+    refreshShotEditor();
+    syncMap();
+    focusSelectedShot(true);
+    return;
+  }
+  render();
+}
+
+function focusSelectedShot(animate: boolean): void {
+  if (!map || !active || !selectedShotId || !shotEditorOpen) return;
+  const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
+  if (!shot) return;
+  const editor = document.querySelector<HTMLElement>(".shot-editor");
+  const inset = editor ? Math.round(editor.getBoundingClientRect().height) : 0;
+  map.beginShotAdjust({ ...shot.start }, inset, animate);
+}
+
+function refreshShotAdjustReadout(): void {
+  if (!active || !selectedShotId) return;
+  const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
+  const label = document.querySelector(".shot-editor-head strong");
+  if (!shot || !label) return;
+  label.innerHTML = `Shot ${shot.index} · ${esc(clubLabel(shot.club))} <span class="shot-yds">${esc(shotYards(shot))}</span>`;
+}
+
+function refreshShotEditor(): void {
+  const pane = document.querySelector(".map-pane");
+  const existing = pane?.querySelector(".shot-editor");
+  if (!pane || !existing) return;
+  existing.outerHTML = shotEditorHtml();
+  bindShotEditor();
+}
+
+function shotYards(shot: Shot): string {
+  if (shot.distanceYards >= 1) return `${Math.round(shot.distanceYards)} yd`;
+  if (player) {
+    const live = yardsBetween(shot.start, player);
+    if (live >= 1) return `${Math.round(live)} yd`;
+  }
+  return "—";
+}
+
+function shotEditorHtml(): string {
+  if (!active || !selectedShotId) return "";
+  const hs = active.holes[active.currentHole - 1];
+  const shot = hs.shots.find((s) => s.id === selectedShotId);
+  if (!shot) return "";
+  const penalty = shot.penalty ?? 0;
+  const nextIndex = shot.index + 1 + penalty;
+  const lies: Shot["lie"][] = ["tee", "fairway", "rough", "sand", "green"];
+  const yards = shotYards(shot);
+  return `<section class="shot-editor" role="dialog" aria-label="Shot editor">
+    <div class="grabber" aria-hidden="true"></div>
+    <div class="shot-editor-head">
+      <strong>Shot ${shot.index} · ${esc(clubLabel(shot.club))} <span class="shot-yds">${esc(yards)}</span></strong>
+      <div class="shot-switch">
+        ${swingsOf(hs)
+          .map((s) => `<button class="${s.id === shot.id ? "on" : ""}" data-shot-jump="${esc(s.id)}">${s.index}</button>`)
+          .join("")}
+      </div>
+      <button class="shot-x" data-act="close-editor" aria-label="Close">×</button>
+    </div>
+    <div class="editor-label">CLUB</div>
+    <div class="club-scroll editor-clubs">
+      ${bagClubs()
+        .map((c) => `<button class="${c.name === shot.club ? "on" : ""}" data-edit-club="${esc(c.name)}">${esc(clubLabel(c.name))}</button>`)
+        .join("")}
+    </div>
+    <div class="editor-label">LIE</div>
+    <div class="lie-seg editor-lies">
+      ${lies
+        .map((lie) => `<button class="${shot.lie === lie ? "on" : ""}" data-edit-lie="${lie}">${lie === "sand" ? "Sand" : lieLabel(lie)}</button>`)
+        .join("")}
+    </div>
+    <div class="penalty-fast">
+      <div class="penalty-copy">
+        <span>PENALTY</span>
+        ${penalty > 0 ? `<p class="penalty-help">Next shot → Shot ${nextIndex}</p>` : ""}
+      </div>
+      <div class="penalty-step ${penalty > 0 ? "hot" : ""}">
+        <button data-pen-step="-1" ${penalty === 0 ? "disabled" : ""} aria-label="Fewer penalty strokes">−</button>
+        <span class="penalty-val">${penalty === 0 ? "0" : `+${penalty}`}</span>
+        <button data-pen-step="1" aria-label="More penalty strokes">+</button>
+      </div>
+    </div>
+    <div class="shot-editor-foot">
+      <button class="danger-text" data-act="delete-shot">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V5.6A1.6 1.6 0 0 1 11.1 4h1.8a1.6 1.6 0 0 1 1.6 1.6V7M8 7l.7 12.1A1.6 1.6 0 0 0 10.3 20.6h3.4a1.6 1.6 0 0 0 1.6-1.5L16 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Delete
+      </button>
+    </div>
+  </section>`;
+}
+
+function centerClubChip(strip: HTMLElement | null, chip: HTMLElement | null): void {
+  if (!strip || !chip) return;
+  requestAnimationFrame(() => {
+    if (chip === strip.querySelector("button")) {
+      strip.scrollLeft = 0;
+      return;
+    }
+    chip.scrollIntoView({ inline: "center", block: "nearest" });
+    const stripBox = strip.getBoundingClientRect();
+    const chipBox = chip.getBoundingClientRect();
+    const delta = chipBox.left + chipBox.width / 2 - (stripBox.left + stripBox.width / 2);
+    strip.scrollLeft += delta;
+  });
+}
+
+function bindShotEditor(): void {
+  if (!shotEditorOpen || !active) return;
+  const clubs = document.querySelector<HTMLElement>(".editor-clubs");
+  const onClub = clubs?.querySelector<HTMLElement>("button.on") ?? null;
+  if (clubs && onClub && onClub !== clubs.querySelector("button")) {
+    onClub.scrollIntoView({ inline: "nearest", block: "nearest" });
+  } else if (clubs) clubs.scrollLeft = 0;
+  const hs = active.holes[active.currentHole - 1];
+  app().querySelector("[data-act=close-editor]")?.addEventListener("click", () => {
+    shotEditorOpen = false;
+    selectedShotId = null;
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-shot-jump]").forEach((el) => {
+    el.addEventListener("click", () => openShotEditor(el.dataset.shotJump!));
+  });
+  app().querySelectorAll<HTMLElement>("[data-edit-club]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const shot = hs.shots.find((s) => s.id === selectedShotId);
+      if (!shot) return;
+      shot.club = el.dataset.editClub || shot.club;
+      persist();
+      shotAdjustSnap = true;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-edit-lie]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const shot = hs.shots.find((s) => s.id === selectedShotId);
+      if (!shot) return;
+      shot.lie = (el.dataset.editLie as Shot["lie"]) || shot.lie;
+      renumberHole(hs);
+      persist();
+      shotAdjustSnap = true;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-pen-step]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const shot = hs.shots.find((s) => s.id === selectedShotId);
+      if (!shot) return;
+      const step = Number(el.dataset.penStep);
+      const next = Math.max(0, (shot.penalty ?? 0) + step);
+      if (next === (shot.penalty ?? 0)) return;
+      shot.penalty = next;
+      renumberHole(hs);
+      persist();
+      shotAdjustSnap = true;
+      render();
+    });
+  });
+  app().querySelector("[data-act=delete-shot]")?.addEventListener("click", () => {
+    if (!selectedShotId) return;
+    hs.shots = hs.shots.filter((s) => s.id !== selectedShotId);
+    renumberHole(hs);
+    selectedShotId = null;
+    shotEditorOpen = false;
+    moveShotId = null;
+    persist();
+    render();
+  });
+}
+
+
+function prepareGreenView(): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  player = map?.getPlayer() ?? player;
+  materializeMissingPutts(hs);
+  greenPutts = hs.shots.filter((s) => s.putt).map((s) => ({ ...s.start }));
+  approachTarget = { ...holeData().greenCenter };
+  greenNeedsFit = true;
+  roundSheet = false;
+}
+
+function openGreenView(): void {
+  if (!active) return;
+  prepareGreenView();
+  screen = "green";
+  render();
+}
+
+function persistGreenPutts(): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  hs.shots = hs.shots.filter((s) => !s.putt);
+  const pin = currentPin();
+  greenPutts.forEach((start, i) => {
+    const next = greenPutts[i + 1] ?? pin;
+    hs.shots.push({
+      id: uid(),
+      hole: hs.number,
+      index: i + 1,
+      start: { ...start },
+      end: { ...next },
+      club: "Pt",
+      lie: "green",
+      endLie: "green",
+      distanceYards: yardsBetween(start, next),
+      startToPin: yardsBetween(start, pin),
+      putt: true,
+      proximityFt: Math.max(1, Math.round(yardsBetween(start, pin) * 3)),
+    });
+  });
+  hs.putts = greenPutts.length;
+  relinkShots(hs);
+  persist();
+}
+
+function approachHeaderText(): string {
+  if (!player || !approachTarget) return "APPROACH TARGET · —";
+  const yards = yardsBetween(player, approachTarget);
+  const shown = yards < 15 ? `${Math.max(1, Math.round(yards * 3))} ft` : `${Math.round(yards)} yd`;
+  return `APPROACH TARGET · ${shown}`;
+}
+
+function refreshApproachHeader(): void {
+  const pill = document.getElementById("approach-pill");
+  if (pill) pill.textContent = approachHeaderText();
+}
+
+function placeLoggedPutt(): void {
+  if (!active) return;
+  const hs = active.holes[active.currentHole - 1];
+  player = map?.getPlayer() ?? player;
+  greenPutts.push(nextPuttSpot(greenPutts));
+  persistGreenPutts();
+  syncGreen();
+  paintGreenSg();
+  const label = document.getElementById("putt-label");
+  if (label) label.textContent = puttCountLabel(hs.putts);
+}
+
+function renderGreenView(): void {
+  if (!active) {
+    screen = "setup";
+    render();
+    return;
+  }
+  const h = holeData();
+  const hs = active.holes[h.number - 1];
+  app().innerHTML = `
+    <div class="green-screen">
+      <canvas id="hole-canvas"></canvas>
+      <header class="green-head">
+        <div class="green-head-row">
+          <button class="back-pill" data-act="back">‹ Hole ${h.number}</button>
+          <button class="lock-pin" data-act="lock-gps">Lock Pin at GPS</button>
+        </div>
+      </header>
+      <div class="green-dock">
+        <div class="putt-step">
+          <button data-act="putt-minus">−</button>
+          <span id="putt-label">${puttCountLabel(Math.max(hs.putts, greenPutts.length))}</span>
+          <button data-act="putt-plus">+</button>
+        </div>
+        <button class="ghost" data-act="add-putt">+ Add Putt</button>
+        <button class="cta done-pill" data-act="done">Done</button>
+      </div>
+    </div>`;
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({
+    canvas,
+    onChange: () => {
+      const pin = map?.getPin();
+      if (pin && active) {
+        pinOverride = pin;
+        active.holes[active.currentHole - 1].pin = pin;
+      }
+      const marks = map?.getPuttMarks();
+      if (marks) greenPutts = marks.map((p) => ({ ...p }));
+      persistGreenPutts();
+      paintGreenSg();
+    },
+    onApproachTarget: (p) => {
+      approachTarget = { ...p };
+      refreshApproachHeader();
+    },
+    onImagery: () => refreshAttrib(),
+  });
+  map.resize();
+  syncGreen();
+  paintGreenSg();
+  if (active.mode === "live") startGps();
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    const marks = map?.getPuttMarks();
+    if (marks) greenPutts = marks.map((p) => ({ ...p }));
+    persistGreenPutts();
+    screen = "hole";
+    render();
+  });
+  app().querySelector("[data-act=done]")?.addEventListener("click", () => commitGreenPutts());
+  app().querySelector("[data-act=lock-gps]")?.addEventListener("click", () => lockPinAtGps());
+  app().querySelector("[data-act=add-putt]")?.addEventListener("click", () => placeLoggedPutt());
+  app().querySelector("[data-act=putt-minus]")?.addEventListener("click", () => {
+    if (greenPutts.length) greenPutts.pop();
+    hs.putts = greenPutts.length;
+    persistGreenPutts();
+    const label = document.getElementById("putt-label");
+    if (label) label.textContent = puttCountLabel(hs.putts);
+    syncGreen();
+    paintGreenSg();
+  });
+  app().querySelector("[data-act=putt-plus]")?.addEventListener("click", () => placeLoggedPutt());
+}
+
+function syncGreen(): void {
+  if (!map || !active) return;
+  const h = holeData();
+  map.setScene({
+    course: course(),
+    hole: h,
+    pin: currentPin(),
+    player: player ?? teeSpot(h),
+    target: null,
+    mode: settings.mapMode,
+    demoDrag: false,
+    view: "green",
+    puttMarks: greenPutts,
+    approachTarget: approachTarget ?? h.greenCenter,
+    fit: greenNeedsFit,
+    frameTop: 64,
+    frameBottom: 86,
+  });
+  greenNeedsFit = false;
+  refreshApproachHeader();
+}
+
+function paintGreenSg(): void {
+  const chip = document.getElementById("sg-chip");
+  if (!chip || !active || !greenPutts.length) {
+    if (chip) chip.textContent = "";
+    return;
+  }
+  const pin = currentPin();
+  let sg = 0;
+  greenPutts.forEach((p, i) => {
+    const startFt = Math.max(1, yardsBetween(p, pin) * 3);
+    const next = greenPutts[i + 1];
+    const endFt = next ? Math.max(1, yardsBetween(next, pin) * 3) : 0;
+    const eStart = expectedPutt(startFt);
+    const eEnd = next ? expectedPutt(endFt) : 0;
+    sg += eStart - eEnd - 1;
+  });
+  const signed = `${sg >= 0 ? "+" : ""}${sg.toFixed(2)} SG Putt`;
+  chip.textContent = signed;
+}
+
+function expectedPutt(feet: number): number {
+  // Local copy of the green table curve used by strokes gained.
+  if (feet <= 3) return 1.04;
+  if (feet <= 8) return 1.5;
+  if (feet <= 20) return 1.87;
+  return 2.1;
+}
+
+function commitGreenPutts(): void {
+  if (!active) return;
+  const marks = map?.getPuttMarks();
+  if (marks) greenPutts = marks.map((p) => ({ ...p }));
+  persistGreenPutts();
+  screen = "hole";
+  render();
+}
+
+function renderShotList(): void {
+  if (!active) {
+    screen = "setup";
+    render();
+    return;
+  }
+  const hs = active.holes[shotsHole - 1];
+  const shots = hs.shots.filter((s) => !s.putt);
+  app().innerHTML = `
+    <main class="screen scroll shot-list">
+      <header class="topbar">
+        <button class="icon-btn" data-act="back" aria-label="Back">‹</button>
+        <h1 style="margin:0;font-size:18px">Hole ${shotsHole} shots</h1>
+        <span style="width:44px"></span>
+      </header>
+      <div class="hole-strip">${active.holes.map((h) => `<button class="${h.number === shotsHole ? "sel" : ""}" data-hole="${h.number}">${h.number}</button>`).join("")}</div>
+      ${
+        shots.length
+          ? shots
+              .map(
+                (s, i) => `<div class="shot-row">
+                  <button class="shot-main" data-edit="${esc(s.id)}"><strong>${s.index} · ${esc(clubLabel(s.club))}</strong><span>${Math.round(s.distanceYards)} yd · ${esc(lieLabel(s.endLie))}${s.penalty ? ` · +${s.penalty}` : ""}</span></button>
+                  <button data-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+                  <button data-down="${i}" ${i === shots.length - 1 ? "disabled" : ""}>↓</button>
+                </div>`,
+              )
+              .join("")
+          : `<p class="note">No shots logged on this hole.</p>`
+      }
+      <button class="cta" data-act="missed">Add Missed Shot</button>
+    </main>`;
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    screen = "hole";
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-hole]").forEach((el) => {
+    el.addEventListener("click", () => {
+      shotsHole = Number(el.dataset.hole);
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-edit]").forEach((el) => {
+    el.addEventListener("click", () => openEditShot(el.dataset.edit || "", shotsHole));
+  });
+  app().querySelectorAll<HTMLElement>("[data-up]").forEach((el) => {
+    el.addEventListener("click", () => reorderShot(Number(el.dataset.up), -1));
+  });
+  app().querySelectorAll<HTMLElement>("[data-down]").forEach((el) => {
+    el.addEventListener("click", () => reorderShot(Number(el.dataset.down), 1));
+  });
+  app().querySelector("[data-act=missed]")?.addEventListener("click", () => addMissedShot());
+}
+
+function reorderShot(index: number, dir: number): void {
+  if (!active) return;
+  const hs = active.holes[shotsHole - 1];
+  const shots = hs.shots.filter((s) => !s.putt);
+  const j = index + dir;
+  if (j < 0 || j >= shots.length) return;
+  const a = shots[index];
+  const b = shots[j];
+  const ai = hs.shots.indexOf(a);
+  const bi = hs.shots.indexOf(b);
+  hs.shots[ai] = b;
+  hs.shots[bi] = a;
+  renumberHole(hs);
+  render();
+}
+
+function addMissedShot(): void {
+  if (!active) return;
+  openHoleEdit(shotsHole, "shots");
+}
+
+function openHoleEdit(holeNo: number, back: "scorecard" | "playback" | "shots"): void {
+  if (!active) return;
+  active.currentHole = holeNo;
+  shotsHole = holeNo;
+  holeEdit = true;
+  placeShot = false;
+  placeFocus = false;
+  editReturn = back;
+  selectedShotId = null;
+  shotEditorOpen = false;
+  moveShotId = null;
+  clubPicker = false;
+  holePicker = false;
+  target = null;
+  pinOverride = null;
+  const last = swingsOf(active.holes[holeNo - 1]).at(-1);
+  player = last ? { ...last.start } : { ...teeSpot(holeData(holeNo)) };
+  screen = "hole";
+  render();
+}
+
+function exitHoleEdit(): void {
+  const back = editReturn;
+  holeEdit = false;
+  placeShot = false;
+  placeFocus = false;
+  clubPicker = false;
+  editReturn = null;
+  shotEditorOpen = false;
+  selectedShotId = null;
+  if (back === "playback" && active?.finishedAt) {
+    playbackRound = active;
+    playbackHole = active.currentHole;
+    active = null;
+    screen = "playback";
+  } else if (back === "shots") {
+    screen = "shots";
+  } else {
+    screen = "scorecard";
+  }
+  render();
+}
+
+function placeEditedShot(at: LatLng): void {
+  if (!active || !mapPlaceArmed()) return;
+  const holeNo = active.currentHole;
+  const hole = holeData(holeNo);
+  const hs = active.holes[holeNo - 1];
+  const fromShotBar = !holeEdit && (placeFocus || clubPicker);
+  const lie = fromShotBar ? placedShotLie(at, hs) : detectLie(at, hole, course());
+  const shot: Shot = {
+    id: uid(),
+    hole: holeNo,
+    index: swingsOf(hs).length + 1,
+    start: { ...at },
+    end: { ...at },
+    origin: { ...at },
+    club: fromShotBar
+      ? suggestedPlacedClub(at, lie, hs)
+      : suggestClub(Math.max(1, yardsBetween(at, hs.pin)), settings.clubs, lie),
+    lie,
+    endLie: lie,
+    distanceYards: 0,
+    startToPin: yardsBetween(at, hs.pin),
+    penalty: 0,
+  };
+  const puttAt = hs.shots.findIndex((item) => item.putt);
+  if (puttAt >= 0) hs.shots.splice(puttAt, 0, shot);
+  else hs.shots.push(shot);
+  renumberHole(hs);
+  placeShot = false;
+  placeFocus = false;
+  clubPicker = false;
+  map?.cancelPlaceFocus();
+  persist();
+  openShotEditor(shot.id);
+}
+
+function openBuilder(): void {
+  const c = getCourse(courses, prefs.courseId);
+  const t = getTee(c, prefs.teeId);
+  active = {
+    id: uid(),
+    courseId: c.id,
+    teeId: t.id,
+    mode: "demo",
+    startedAt: Date.now(),
+    currentHole: 1,
+    holes: c.holes.map((h) => ({
+      number: h.number,
+      par: resolvePar(h, t),
+      shots: [],
+      putts: 0,
+      pin: { ...h.pin },
+      holed: false,
+    })),
+  };
+  builderHole = 1;
+  builderShots = [];
+  screen = "builder";
+  render();
+}
+
+function renderBuilder(): void {
+  if (!active) {
+    screen = "setup";
+    render();
+    return;
+  }
+  const h = course().holes[builderHole - 1];
+  app().innerHTML = `
+    <div class="hole-shell">
+      <div class="map-pane">
+        <canvas id="hole-canvas"></canvas>
+        <header class="hole-header">
+          <button class="icon-btn" data-act="back" aria-label="Back">‹</button>
+          <div class="hole-spec">BUILDER · HOLE ${builderHole} · PAR ${resolvePar(h, tee())}</div>
+        </header>
+        <div class="builder-hint">
+          <strong>Tap each landing spot in order</strong>
+          <p class="note">${builderShots.length} marked · lie and club fill in automatically</p>
+          <div class="actions" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">
+            <button class="util" data-act="undo">Undo</button>
+            <button class="util" data-act="putt">Putts ${active.holes[builderHole - 1].putts}</button>
+            <button class="util" data-act="next">${builderHole === 18 ? "Finish" : "Next hole"}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({
+    canvas,
+    onChange: () => {
+      const t = map?.getTarget();
+      if (t) {
+        builderShots.push(t);
+        commitBuilderShot(t);
+      }
+    },
+  });
+  map.resize();
+  player = builderShots.at(-1) ?? h.teePoint;
+  map.setScene({
+    course: course(),
+    hole: h,
+    pin: h.pin,
+    player,
+    target: null,
+    mode: settings.mapMode,
+    demoDrag: false,
+    playbackShots: active.holes[builderHole - 1].shots,
+    playbackProgress: 1,
+    fit: true,
+  });
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    screen = "rounds";
+    render();
+  });
+  app().querySelector("[data-act=undo]")?.addEventListener("click", () => {
+    builderShots.pop();
+    active!.holes[builderHole - 1].shots.pop();
+    render();
+  });
+  app().querySelector("[data-act=putt]")?.addEventListener("click", () => {
+    active!.holes[builderHole - 1].putts += 1;
+    render();
+  });
+  app().querySelector("[data-act=next]")?.addEventListener("click", () => {
+    active!.holes[builderHole - 1].holed = true;
+    if (builderHole === 18) finishRound();
+    else {
+      builderHole++;
+      builderShots = [];
+      active!.currentHole = builderHole;
+      render();
+    }
+  });
+}
+
+function commitBuilderShot(end: LatLng): void {
+  if (!active) return;
+  const h = course().holes[builderHole - 1];
+  const hs = active.holes[builderHole - 1];
+  const start = hs.shots.length ? hs.shots[hs.shots.length - 1].end : h.teePoint;
+  const lie = hs.shots.length === 0 ? "tee" : detectLie(start, h, course());
+  hs.shots.push({
+    id: uid(),
+    hole: builderHole,
+    index: hs.shots.length + 1,
+    start,
+    end,
+    club: suggestClub(yardsBetween(start, end), settings.clubs, lie),
+    lie,
+    endLie: detectLie(end, h, course()),
+    distanceYards: yardsBetween(start, end),
+    startToPin: yardsBetween(start, h.pin),
+  });
+  render();
+}
+
+function renderPlayback(): void {
+  const round = playbackRound ?? rounds.find((r) => r.sample);
+  if (!round) {
+    screen = "setup";
+    render();
+    return;
+  }
+  playbackRound = round;
+  if (singleShot) {
+    renderSingleShot(round);
+    return;
+  }
+  if (tracerOpen) {
+    renderTracer(round);
+    return;
+  }
+  const c = getCourse(courses, round.courseId);
+  const t = getTee(c, round.teeId);
+  const sg = strokesGainedRound(round, settings.sgBenchmark);
+  const played = round.holes.filter((h) => holeStrokes(h) > 0);
+  const total = played.reduce((a, h) => a + holeStrokes(h), 0);
+  const toPar = played.reduce((a, h) => a + holeStrokes(h) - h.par, 0);
+  const parPlayed = played.reduce((a, h) => a + h.par, 0);
+  const out = played.filter((h) => h.number <= 9).reduce((a, h) => a + holeStrokes(h), 0);
+  const inn = played.filter((h) => h.number >= 10).reduce((a, h) => a + holeStrokes(h), 0);
+  const mix = scoreMix(played);
+  const clubs = clubPerformance(round);
+  const bench = benchmarkLabel(settings.sgBenchmark);
+  const analytics = buildRoundAnalytics(round, c, settings.sgBenchmark);
+  const when = summaryDate(round.finishedAt ?? round.startedAt);
+  app().innerHTML = `
+    <main class="summary-screen" data-summary="1">
+      <header class="summary-nav">
+        <button class="summary-back" data-act="rounds">‹ Rounds</button>
+        <div class="summary-nav-right">
+          <button class="summary-pill" data-act="summary-scorecard">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 9h8M8 12h8M8 15h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            Scorecard
+          </button>
+          <button class="summary-share" data-act="share-summary" aria-label="Share round summary">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8.5 7.5 12 4l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 12v6.2A1.8 1.8 0 0 0 7.8 20h8.4a1.8 1.8 0 0 0 1.8-1.8V12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </header>
+      <section class="summary-hero">
+        <div class="summary-hero-top">
+          <span class="round-complete">ROUND COMPLETE</span>
+          <span class="holes-badge">✓ ${played.length} ${played.length === 1 ? "hole" : "holes"}</span>
+        </div>
+        <h1>${esc(c.displayName)}</h1>
+        <p class="summary-meta">${esc(teeShortName(t))} Tees · ${t.totalYardage.toLocaleString()} yd · ${esc(when)}</p>
+        <div class="summary-score-row">
+          <div>
+            <div class="summary-scoreline">
+              <strong class="summary-score">${total || "–"}</strong>
+              <span class="topar-pill ${toPar > 0 ? "over" : toPar < 0 ? "under" : "even"}">${formatRel(toPar)}</span>
+            </div>
+            <p class="summary-nines">OUT ${out || "–"} · IN ${inn || "–"} · PAR ${parPlayed || c.par}</p>
+          </div>
+          <div class="sg-hero">
+            <span>STROKES GAINED</span>
+            <strong class="${sg.total >= 0 ? "pos" : "neg"}" data-sg-total>${signed(sg.total)}</strong>
+            <small>vs ${esc(bench)}</small>
+          </div>
+        </div>
+        <div class="score-mix" aria-hidden="true">
+          ${mixBar(mix)}
+        </div>
+        <div class="score-mix-legend">
+          <span><i class="eagle"></i>${pluralize(mix.eagle, "Eagle")}</span>
+          <span><i class="birdie"></i>${pluralize(mix.birdie, "Birdie")}</span>
+          <span><i class="par"></i>${pluralize(mix.par, "Par")}</span>
+          <span><i class="bogey"></i>${pluralize(mix.bogey, "Bogey")}</span>
+          <span><i class="dbl"></i>${mix.dbl} Dbl+</span>
+        </div>
+      </section>
+      <button class="watch-replay" data-act="replay">▶ Watch Shot Tracer Replay</button>
+      <div class="analytics-head"><span>ROUND ANALYTICS</span><span>Tap any card to drill down</span></div>
+      <section class="telemetry-grid">
+        <button class="tele-card" data-drill="fwy" aria-label="Fairway drill-down">
+          <i class="tele-chevron" aria-hidden="true">›</i>
+          <div class="tele-head"><span>FWY</span></div>
+          <strong>${analytics.fwy.holes ? `${analytics.fwy.pct}%` : "—"}</strong>
+          <small>${esc(analytics.fwy.hitFrac)}</small>
+          <small class="tele-miss">${esc(analytics.fwy.missSummary)}</small>
+          <div class="hit-miss" aria-hidden="true"><i class="hit" style="width:${analytics.fwy.hitPct}%"></i><i class="miss" style="width:${Math.max(0, 100 - analytics.fwy.hitPct)}%"></i></div>
+        </button>
+        <button class="tele-card" data-drill="gir" aria-label="Greens in regulation drill-down">
+          <i class="tele-chevron" aria-hidden="true">›</i>
+          <div class="tele-head"><span>GIR</span></div>
+          <strong>${analytics.gir.holes ? `${analytics.gir.pct}%` : "—"}</strong>
+          <small>${analytics.gir.holes ? `${analytics.gir.hits} / ${analytics.gir.holes} greens` : "—"}</small>
+          <small class="tele-miss">${esc(analytics.gir.avgProx)} avg proximity</small>
+        </button>
+        <button class="tele-card" data-drill="putts" aria-label="Putting drill-down">
+          <i class="tele-chevron" aria-hidden="true">›</i>
+          <div class="tele-head"><span>PUTTS</span></div>
+          <strong>${analytics.putts.total}</strong>
+          <small>${esc(analytics.putts.perHole)} / hole</small>
+          <small class="tele-miss">${esc(analytics.putts.perGir)} / GIR</small>
+        </button>
+        <button class="tele-card" data-drill="drive" aria-label="Average drive drill-down">
+          <i class="tele-chevron" aria-hidden="true">›</i>
+          <div class="tele-head"><span>AVG DRIVE</span></div>
+          <strong>${esc(analytics.drive.avg)}</strong>
+          <small>Smart ${esc(analytics.drive.smart)}</small>
+          <small class="tele-miss">Long ${esc(analytics.drive.longest)}</small>
+        </button>
+      </section>
+      <button class="summary-card sg-card sg-card-btn" data-drill="sg" aria-label="Strokes gained drill-down">
+        <i class="tele-chevron" aria-hidden="true">›</i>
+        <div class="sg-card-head">
+          <div>
+            <span class="note">STROKES GAINED</span>
+            <strong class="sg-total ${sg.total >= 0 ? "pos" : "neg"}" data-sg-total>${signed(sg.total)}</strong>
+          </div>
+          <span class="note">vs ${esc(bench)}</span>
+        </div>
+        <div class="sg-mini">
+          <span><em>OTT</em><b class="${sg.ott >= 0 ? "pos" : "neg"}">${signed(sg.ott)}</b></span>
+          <span><em>APP</em><b class="${sg.app >= 0 ? "pos" : "neg"}">${signed(sg.app)}</b></span>
+          <span><em>ARG</em><b class="${sg.arg >= 0 ? "pos" : "neg"}">${signed(sg.arg)}</b></span>
+          <span><em>PUTT</em><b class="${sg.putt >= 0 ? "pos" : "neg"}">${signed(sg.putt)}</b></span>
+        </div>
+      </button>
+      <section class="sotd-card">
+        <div class="sotd-top">
+          <span class="sotd-kicker">★ SHOT OF THE DAY</span>
+          <span class="sotd-sg">${sg.best ? `${signed(sg.best.sg)} SG` : "—"}</span>
+        </div>
+        <strong>${sg.best ? esc(`${clubCaption(sg.best.shot.club)} · ${Math.round(sg.best.shot.distanceYards)} yd · Hole ${sg.best.shot.hole}`) : "No shots"}</strong>
+        <p>${sg.best ? esc(`${lieLabel(sg.best.shot.lie)} → ${lieLabel(sg.best.shot.endLie)}`) : "Log a round to see the shot of the day"}</p>
+        ${sg.best ? `<button class="sotd-replay" data-replay-shot="${esc(sg.best.shot.id)}" data-replay-badge="★ SHOT OF THE DAY">▶ Replay Shot</button>` : ""}
+      </section>
+      <section class="summary-card hole-visual">
+        <div class="hole-visual-head">
+          <span class="note">HOLE-BY-HOLE</span>
+          <span class="note">Tap any hole to replay ›</span>
+        </div>
+        ${holeStripRow("FRONT 9", round, 1, 9)}
+        ${holeStripRow("BACK 9", round, 10, 18)}
+        <div class="hole-legend">
+          <span><i class="eagle"></i>Eagle</span>
+          <span><i class="birdie"></i>Birdie</span>
+          <span><i class="par"></i>Par</span>
+          <span><i class="bogey"></i>Bogey</span>
+          <span><i class="dbl"></i>Double+</span>
+        </div>
+      </section>
+      <section class="summary-card club-perf">
+        <div class="hole-visual-head">
+          <span class="note">CLUB PERFORMANCE</span>
+          <span class="note">Carry &amp; total range</span>
+        </div>
+        ${
+          clubs.length
+            ? clubs.map((club) => clubPerfRow(club)).join("")
+            : `<p class="note">No full shots logged</p>`
+        }
+        <div class="club-scale" aria-hidden="true"><span>100</span><span>150</span><span>200</span><span>250</span><span>300</span></div>
+      </section>
+      <p class="summary-foot">${esc(c.displayName)} · ${esc(teeShortName(t))} Tees (${total || "–"} / ${formatRel(toPar)})</p>
+    </main>
+    ${summarySheet ? summarySheetHtml(analytics) : ""}`;
+  bindPlayback(round, sg);
+}
+
+function signed(n: number): string {
+  const v = n.toFixed(2);
+  return n > 0 ? `+${v}` : v;
+}
+
+function summaryDate(ts: number): string {
+  return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function scoreMix(holes: HoleScore[]): { eagle: number; birdie: number; par: number; bogey: number; dbl: number } {
+  const mix = { eagle: 0, birdie: 0, par: 0, bogey: 0, dbl: 0 };
+  for (const hole of holes) {
+    const d = holeStrokes(hole) - hole.par;
+    if (d <= -2) mix.eagle += 1;
+    else if (d === -1) mix.birdie += 1;
+    else if (d === 0) mix.par += 1;
+    else if (d === 1) mix.bogey += 1;
+    else mix.dbl += 1;
+  }
+  return mix;
+}
+
+function mixBar(mix: { eagle: number; birdie: number; par: number; bogey: number; dbl: number }): string {
+  const total = mix.eagle + mix.birdie + mix.par + mix.bogey + mix.dbl;
+  if (!total) return `<i class="par" style="flex:1"></i>`;
+  return (["eagle", "birdie", "par", "bogey", "dbl"] as const)
+    .filter((key) => mix[key] > 0)
+    .map((key) => `<i class="${key}" style="flex:${mix[key]}"></i>`)
+    .join("");
+}
+
+function holeShape(score: number, par: number): string {
+  const d = score - par;
+  if (d <= -2) return "eagle";
+  if (d === -1) return "birdie";
+  if (d === 0) return "par";
+  if (d === 1) return "bogey";
+  return "dbl";
+}
+
+function holeStripRow(label: string, round: Round, from: number, to: number): string {
+  const holes = round.holes.filter((h) => h.number >= from && h.number <= to);
+  const sum = holes.reduce((a, h) => a + (holeStrokes(h) > 0 ? holeStrokes(h) : 0), 0);
+  return `<div class="hole-nine">
+    <div class="hole-nine-label"><span>${label}</span><span>${sum || "–"}</span></div>
+    <div class="hole-tiles">
+      ${holes
+        .map((h) => {
+          const score = holeStrokes(h);
+          if (score <= 0) return `<span class="hole-tile empty">${h.number}</span>`;
+          return `<button class="hole-tile ${holeShape(score, h.par)}" data-hole="${h.number}" aria-label="Replay hole ${h.number}"><b>${score}</b><em>${h.number}</em></button>`;
+        })
+        .join("")}
+    </div>
+  </div>`;
+}
+
+interface ClubPerf {
+  club: string;
+  shots: number;
+  min: number;
+  avg: number;
+  max: number;
+}
+
+function clubPerformance(round: Round): ClubPerf[] {
+  const groups = new Map<string, number[]>();
+  for (const hole of round.holes) {
+    for (const shot of hole.shots) {
+      if (shot.putt || shot.distanceYards < 20) continue;
+      const vals = groups.get(shot.club) ?? [];
+      vals.push(shot.distanceYards);
+      groups.set(shot.club, vals);
+    }
+  }
+  return [...groups.entries()]
+    .map(([club, vals]) => {
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const avg = vals.reduce((a, n) => a + n, 0) / vals.length;
+      return { club, shots: vals.length, min, avg, max };
+    })
+    .sort((a, b) => b.avg - a.avg);
+}
+
+function clubPerfRow(club: ClubPerf): string {
+  const pos = (yards: number) => Math.max(0, Math.min(100, ((yards - 100) / 200) * 100));
+  const left = pos(club.min);
+  const width = Math.max(2, pos(club.max) - left);
+  return `<div class="club-row" data-club="${esc(club.club)}" data-min="${club.min.toFixed(1)}" data-avg="${club.avg.toFixed(1)}" data-max="${club.max.toFixed(1)}">
+    <span class="club-pill">${esc(club.club)}</span>
+    <span class="club-count">${club.shots} shot${club.shots === 1 ? "" : "s"}</span>
+    <div class="club-range"><i style="left:${left}%;width:${width}%"></i><b style="left:${pos(club.avg)}%"></b></div>
+    <span class="club-span">${Math.round(club.min)}–${Math.round(club.max)} yd</span>
+    <strong>${Math.round(club.avg)} yd</strong>
+  </div>`;
+}
+
+async function shareSummary(text: string): Promise<void> {
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: "Round summary", text });
+      return;
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Summary copied");
+  } catch {
+    toast("Could not share summary");
+  }
+}
+
+function bindPlayback(round: Round, sg: ReturnType<typeof strokesGainedRound>): void {
+  app().querySelector("[data-act=rounds]")?.addEventListener("click", () => {
+    summarySheet = null;
+    singleShot = null;
+    screen = "rounds";
+    render();
+  });
+  app().querySelector("[data-act=summary-scorecard]")?.addEventListener("click", () => {
+    active = round;
+    screen = "scorecard";
+    render();
+  });
+  app().querySelector("[data-act=share-summary]")?.addEventListener("click", () => {
+    const c = getCourse(courses, round.courseId);
+    const t = getTee(c, round.teeId);
+    const played = round.holes.filter((h) => holeStrokes(h) > 0);
+    const total = played.reduce((a, h) => a + holeStrokes(h), 0);
+    const text = `${c.displayName}\n${teeShortName(t)} Tees · ${total} (${formatRel(scoreToPar(round))})\nStrokes gained ${signed(sg.total)} vs ${benchmarkLabel(settings.sgBenchmark)}`;
+    void shareSummary(text);
+  });
+  app().querySelectorAll<HTMLElement>("[data-hole]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const holeNo = Number(el.dataset.hole);
+      if (!holeNo || holeStrokes(round.holes[holeNo - 1]) <= 0) return;
+      playbackRound = round;
+      tracerOpen = true;
+      beginTracerHole(holeNo, true);
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-bench]").forEach((el) => {
+    el.addEventListener("click", () => {
+      settings.sgBenchmark = el.dataset.bench as SgBenchmark;
+      render();
+    });
+  });
+  app().querySelector("[data-act=replay]")?.addEventListener("click", () => openTracer(round));
+  app().querySelectorAll<HTMLElement>("[data-drill]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const drill = el.dataset.drill;
+      if (drill === "fwy" || drill === "gir" || drill === "putts" || drill === "drive" || drill === "sg") {
+        summarySheet = drill;
+        render();
+      }
+    });
+  });
+  bindReplayButtons(round);
+  bindSummarySheet();
+}
+
+function closeSummarySheet(): void {
+  summarySheet = null;
+  render();
+}
+
+function closeSingleShot(): void {
+  const back = singleShot?.returnSheet ?? null;
+  singleShot = null;
+  cancelAnimationFrame(singleShotRaf);
+  singleShotRaf = 0;
+  summarySheet = back;
+  render();
+}
+
+function openSingleShot(round: Round, shotId: string, badge: string): void {
+  const shot = findShot(round, shotId);
+  if (!shot) return;
+  singleShot = {
+    shotId,
+    hole: shot.hole,
+    returnSheet: summarySheet,
+    badge,
+    phase: "pre_flight",
+    t: 0,
+    beatMs: 700,
+  };
+  singleShotBorn = performance.now();
+  summarySheet = null;
+  tracerOpen = false;
+  render();
+}
+
+function bindReplayButtons(round: Round): void {
+  app().querySelectorAll<HTMLElement>("[data-replay-shot]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const shotId = el.dataset.replayShot;
+      if (!shotId) return;
+      openSingleShot(round, shotId, el.dataset.replayBadge || "SHOT REPLAY");
+    });
+  });
+}
+
+function bindSummarySheet(): void {
+  if (!summarySheet) return;
+  app().querySelectorAll("[data-act=drill-close]").forEach((el) => {
+    el.addEventListener("click", () => closeSummarySheet());
+  });
+  const sheet = app().querySelector<HTMLElement>(".drill-sheet");
+  const body = app().querySelector<HTMLElement>(".drill-body");
+  const zone = app().querySelector<HTMLElement>("[data-drill-drag]");
+  if (sheet && body && zone) bindSheetDrag(sheet, body, zone, closeSummarySheet, 90);
+  app().querySelectorAll<HTMLElement>(".drill-sheet [data-bench]").forEach((el) => {
+    el.addEventListener("click", () => {
+      settings.sgBenchmark = el.dataset.bench as SgBenchmark;
+      persist();
+      render();
+    });
+  });
+}
+
+function replayBtn(shotId: string, badge: string): string {
+  return `<button class="replay-one" data-replay-shot="${esc(shotId)}" data-replay-badge="${esc(badge)}" aria-label="Replay shot">▶</button>`;
+}
+
+function summarySheetHtml(analytics: RoundAnalytics): string {
+  const titles = {
+    fwy: ["Fairways", "Driving accuracy and miss pattern"],
+    gir: ["Greens in Regulation", "Approach proximity and miss pattern"],
+    putts: ["Putting", "Make percentage and lag"],
+    drive: ["Driving Distance", "Dispersion and smart average"],
+    sg: ["Strokes Gained", `vs ${benchmarkLabel(settings.sgBenchmark)}`],
+  } as const;
+  const [title, sub] = titles[summarySheet ?? "fwy"];
+  return `<div class="drill-scrim" data-act="drill-close"></div>
+    <section class="drill-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="drill-drag" data-drill-drag>
+        <div class="sheet-grab" aria-hidden="true"><i></i></div>
+        <div class="drill-head">
+          <button class="drill-done" data-act="drill-close" aria-label="Done">✕ Done</button>
+          <div class="drill-title"><strong>${esc(title)}</strong><span>${esc(sub)}</span></div>
+          <div class="sheet-capsule-safe" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div class="drill-body">${drillBodyHtml(analytics)}</div>
+    </section>`;
+}
+
+function drillBodyHtml(a: RoundAnalytics): string {
+  if (summarySheet === "gir") return girSheetHtml(a);
+  if (summarySheet === "putts") return puttSheetHtml(a);
+  if (summarySheet === "drive") return driveSheetHtml(a);
+  if (summarySheet === "sg") return sgSheetHtml(a);
+  return fwySheetHtml(a);
+}
+
+function fwySheetHtml(a: RoundAnalytics): string {
+  const f = a.fwy;
+  return `<section class="drill-card drill-hero">
+      <div><span>FAIRWAY %</span><strong>${f.holes ? `${f.pct}%` : "—"}</strong><small>${esc(f.hitFrac)}</small></div>
+      <div><span>AVG WHEN HIT</span><strong>${esc(f.avgHit)}</strong><small>score</small></div>
+      <div><span>AVG WHEN MISSED</span><strong>${esc(f.avgMiss)}</strong><small>score</small></div>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">MISS DIRECTION</div>
+      <div class="miss-bar" aria-hidden="true">
+        <i class="left" style="width:${f.leftPct}%"></i>
+        <i class="hit" style="width:${f.hitPct}%"></i>
+        <i class="right" style="width:${f.rightPct}%"></i>
+      </div>
+      <div class="miss-readout">
+        <div><b>${f.left}</b><span>Left ${f.leftPct}%</span></div>
+        <div><b>${f.hits}</b><span>Fairway ${f.hitPct}%</span></div>
+        <div><b>${f.right}</b><span>Right ${f.rightPct}%</span></div>
+      </div>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">CLUB OFF THE TEE</div>
+      ${f.clubs.length ? f.clubs.map((c) => `<div class="club-tee"><strong>${esc(c.label)}</strong><span>${c.shots} · ${c.fairwayPct}% FWY · ${Math.round(c.avgYards)} yd</span><b class="${c.avgSg >= 0 ? "pos" : "neg"}">${signedSg(c.avgSg)} SG</b></div>`).join("") : `<p class="note">No tee shots</p>`}
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">TEE SHOT LOG</div>
+      ${f.log.map((row) => `<div class="log-row"><span class="hole-badge">H${row.hole}</span><div><strong>${esc(row.club)} · ${Math.round(row.yards)} yd</strong></div><span class="result-pill ${row.tone}">${esc(row.result)}</span>${replayBtn(row.shotId, `HOLE ${row.hole} · TEE`)}</div>`).join("") || `<p class="note">No driving holes</p>`}
+    </section>`;
+}
+
+function girSheetHtml(a: RoundAnalytics): string {
+  const g = a.gir;
+  const dir = (key: "long" | "short" | "left" | "right", label: string, pos: string) =>
+    `<div class="dir-pill ${pos} ${g.dominant === key ? "hot" : ""}"><b>${g.misses[key]}</b><span>${label} ${g.missPct[key]}%</span></div>`;
+  const dots = g.dots.map((d) => `<circle cx="${(70 + d.x * 46).toFixed(1)}" cy="${(70 + d.y * 46).toFixed(1)}" r="4.2" fill="${d.hit ? "#2DD4BF" : "#FB7185"}"/>`).join("");
+  return `<section class="drill-card drill-hero">
+      <div><span>GIR %</span><strong>${g.holes ? `${g.pct}%` : "—"}</strong><small>${esc(g.hitFrac)}</small></div>
+      <div><span>AVG PROXIMITY</span><strong>${esc(g.avgProx)}</strong><small>on GIR</small></div>
+      <div><span>SCRAMBLING</span><strong>${g.scrambleFrac === "—" ? "—" : `${g.scramblePct}%`}</strong><small>${esc(g.scrambleFrac)}</small></div>
+    </section>
+    <section class="drill-card green-compass">
+      <span class="gir-hit-badge">Hit GIR: ${g.hits}</span>
+      ${dir("long", "Long", "north")}
+      ${dir("short", "Short", "south")}
+      ${dir("left", "Left", "west")}
+      ${dir("right", "Right", "east")}
+      <svg viewBox="0 0 140 140" aria-hidden="true">
+        <ellipse cx="70" cy="72" rx="58" ry="50" fill="rgba(34,197,94,0.16)" stroke="rgba(34,197,94,0.45)"/>
+        <ellipse cx="70" cy="72" rx="46" ry="38" fill="#1B6B45" stroke="rgba(255,255,255,0.18)"/>
+        <ellipse cx="70" cy="72" rx="28" ry="22" fill="none" stroke="rgba(255,255,255,0.22)" stroke-dasharray="3 4"/>
+        <ellipse cx="70" cy="72" rx="14" ry="11" fill="none" stroke="rgba(255,255,255,0.18)" stroke-dasharray="3 4"/>
+        <circle cx="70" cy="72" r="3.2" fill="#0D131A"/>
+        <path d="M70 72 V46" stroke="#F5B73B" stroke-width="2"/>
+        <path d="M70 46 h14 l-4 6 4 6 H70z" fill="#F5B73B"/>
+        ${dots}
+      </svg>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">PROXIMITY BY DISTANCE</div>
+      ${g.buckets.map((b) => `<div class="prox-row"><span>${esc(b.label)}</span><div class="prox-track"><i style="width:${b.width}%"></i></div><strong>${b.shots ? esc(b.avgFt) : "—"}</strong></div><small class="note">${b.shots ? `${b.shots} shot${b.shots === 1 ? "" : "s"}` : "— · 0 shots"}</small>`).join("")}
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">APPROACH LOG</div>
+      ${g.log.map((row) => `<div class="log-row"><span class="hole-badge">H${row.hole}</span><div><strong>${esc(row.club)} · ${Math.round(row.yards)} yd</strong><span>${esc(row.lie)} → ${esc(row.landing)}</span></div><span class="result-pill ${row.tone}">${esc(row.result)}</span>${replayBtn(row.shotId, `HOLE ${row.hole} · APPROACH`)}</div>`).join("") || `<p class="note">No approaches</p>`}
+    </section>`;
+}
+
+function puttSheetHtml(a: RoundAnalytics): string {
+  const p = a.putts;
+  const stackTotal = Math.max(1, p.one + p.two + p.three);
+  return `<section class="drill-card drill-hero four">
+      <div><span>TOTAL PUTTS</span><strong>${p.total}</strong><small>${esc(p.perHole)} putts/hole</small></div>
+      <div><span>PUTTS PER GIR</span><strong>${esc(p.perGir)}</strong><small>${p.girPutts} putts on ${p.girCount} GIRs</small></div>
+      <div><span>TOTAL FEET MADE</span><strong>${esc(p.feetMade)}</strong><small>holed putts</small></div>
+      <div><span>LONGEST MADE</span><strong>${esc(p.longest)}</strong><small>Championship make</small></div>
+    </section>
+    <section class="drill-card">
+      <div class="putt-callout"><span>Avg 1st-Putt Distance <b>${esc(p.avgFirst)}</b></span><span class="sg-pill ${p.sgPutt >= 0 ? "pos" : "neg"}">${signedSg(p.sgPutt)} SG</span></div>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">PUTT COUNT</div>
+      <div class="stack-bar" aria-hidden="true">
+        <i class="one" style="width:${(p.one / stackTotal) * 100}%"></i>
+        <i class="two" style="width:${(p.two / stackTotal) * 100}%"></i>
+        <i class="three" style="width:${(p.three / stackTotal) * 100}%"></i>
+      </div>
+      <div class="miss-readout">
+        <div><b>${p.one}</b><span>1-Putts</span></div>
+        <div><b>${p.two}</b><span>2-Putts</span></div>
+        <div><b>${p.three}</b><span>3+ Putts</span></div>
+      </div>
+      ${p.three === 0 ? `<span class="zero-three">Zero 3-putts</span>` : ""}
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">MAKE % BY DISTANCE</div>
+      ${p.buckets.map((b) => `<div class="make-row"><span>${esc(b.label)}</span><div class="make-track"><i style="width:${b.width}%"></i></div><strong>${esc(b.makePct)}</strong></div><small class="note">${esc(b.ratio)} holed</small>${b.lag ? `<p class="lag-note">Avg lag proximity: ${esc(b.lag)}</p>` : ""}`).join("")}
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">PUTTING LOG</div>
+      <table class="putt-log"><thead><tr><th>HOLE</th><th>1ST PUTT</th><th>PUTTS</th><th>MADE</th><th>SG</th></tr></thead><tbody>
+        ${p.log.map((row) => `<tr><td>${row.hole}</td><td>${esc(row.first)}</td><td>${row.putts}</td><td>${esc(row.made)}</td><td class="${row.sgValue >= 0 ? "pos" : "neg"}">${esc(row.sg)}</td></tr>`).join("")}
+      </tbody></table>
+    </section>`;
+}
+
+function driveSheetHtml(a: RoundAnalytics): string {
+  const d = a.drive;
+  const avgFrac = d.max ? Math.max(0, Math.min(1, d.avgYards / d.max)) : 0;
+  const yardLabel = (yards: number) => (d.rows.length <= 6 ? `${Math.round(yards)} yd` : `${Math.round(yards)}`);
+  return `<section class="drill-card drill-hero">
+      <div><span>AVG DRIVE</span><strong>${esc(d.avg)}</strong><small>Par 4 & 5</small></div>
+      <div><span>SMART / P-AVG</span><strong>${esc(d.smart)}</strong><small>excludes mishits</small></div>
+      <div><span>LONGEST DRIVE</span><strong class="drive-long">${esc(d.longest)}</strong><small class="range-pill">${esc(d.range)}</small></div>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">DRIVE DISTANCE</div>
+      <div class="drive-chart${d.rows.length > 6 ? " many" : ""}" data-drive-chart="${d.rows.length}">
+        <div class="drive-yards">
+          ${d.rows.map((r) => `<em>${yardLabel(r.yards)}</em>`).join("")}
+        </div>
+        <div class="drive-track" style="--avg:${avgFrac.toFixed(4)}">
+          <div class="drive-avg"><span>Avg ${Math.round(d.avgYards)} yd</span></div>
+          <div class="drive-bars">
+            ${d.rows.map((r) => `<div class="drive-col" style="--h:${r.height}%"><b class="${r.tone}" title="H${r.hole} ${Math.round(r.yards)}"></b></div>`).join("")}
+          </div>
+        </div>
+        <div class="drive-holes">
+          ${d.rows.map((r) => `<i>H${r.hole}</i>`).join("")}
+        </div>
+      </div>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">DRIVE LIST</div>
+      ${d.rows.map((r) => `<div class="log-row"><span class="hole-badge">H${r.hole}</span><div><strong>${esc(r.club)} · ${Math.round(r.yards)} yd</strong><span>${signedSg(r.sg)} SG</span></div><span class="result-pill ${r.tone === "fairway" ? "hit" : r.tone === "hazard" ? "miss" : "left"}">${esc(r.lie)}</span>${replayBtn(r.shotId, `HOLE ${r.hole} · DRIVE`)}</div>`).join("") || `<p class="note">No drives</p>`}
+    </section>`;
+}
+
+function sgSheetHtml(a: RoundAnalytics): string {
+  const s = a.sg;
+  const pillar = (label: string, short: string, value: number, count: number) => {
+    const mag = Math.min(50, (Math.abs(value) / s.scale) * 50);
+    return `<div class="sg-pillar"><div><strong>${label}</strong><span>${short} · ${count} shots</span></div><div class="sg-diverge"><b></b><i class="${value >= 0 ? "pos" : "neg"}" style="width:${mag}%"></i></div><strong class="${value >= 0 ? "pos" : "neg"}">${signedSg(value)}</strong></div>`;
+  };
+  const shotRow = (row: RoundAnalytics["sg"]["gainers"][number], badge: string) =>
+    `<div class="sg-shot"><span class="hole-badge">H${row.hole}</span><div><strong>${esc(row.club)} · ${esc(row.yards)}</strong><span>${esc(row.result)}</span></div><span class="sg-pill ${row.sg >= 0 ? "pos" : "neg"}">${signedSg(row.sg)}</span>${replayBtn(row.shotId, badge)}</div>`;
+  return `<section class="drill-card">
+      <div class="drill-kicker">BENCHMARK</div>
+      <div class="bench-switch" role="group" aria-label="Strokes gained benchmark">
+        ${(["pga", "0", "5", "10", "15", "20"] as SgBenchmark[]).map((b) => `<button class="${settings.sgBenchmark === b ? "active" : ""}" data-bench="${b}">${b === "pga" ? "PGA" : b}</button>`).join("")}
+      </div>
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">4-PILLAR BREAKDOWN</div>
+      <strong class="sg-total ${s.total >= 0 ? "pos" : "neg"}" data-sg-sheet-total>${signedSg(s.total)}</strong>
+      <p class="note">${s.holes} holes · ${s.strokes} strokes</p>
+      ${pillar("Off the Tee", "OTT", s.ott, s.counts.ott)}
+      ${pillar("Approach", "APP", s.app, s.counts.app)}
+      ${pillar("Around Green", "ARG", s.arg, s.counts.arg)}
+      ${pillar("Putting", "PUTT", s.putt, s.counts.putt)}
+    </section>
+    <section class="drill-card">
+      <div class="drill-kicker">BIGGEST GAINERS</div>
+      ${s.gainers.map((row) => shotRow(row, `HOLE ${row.hole} · GAIN`)).join("") || `<p class="note">No gaining shots</p>`}
+      <div class="drill-kicker" style="margin-top:10px">COSTLIEST SHOTS</div>
+      ${s.costly.map((row) => shotRow(row, `HOLE ${row.hole} · MISS`)).join("") || `<p class="note">No costly shots</p>`}
+    </section>`;
+}
+
+function renderSingleShot(round: Round): void {
+  const state = singleShot;
+  if (!state) return;
+  const shot = findShot(round, state.shotId);
+  if (!shot) {
+    closeSingleShot();
+    return;
+  }
+  const c = getCourse(courses, round.courseId);
+  const hole = c.holes[shot.hole - 1];
+  const hs = round.holes[shot.hole - 1];
+  const sg = strokesGainedRound(round, settings.sgBenchmark).shots.find((s) => s.shot.id === shot.id);
+  const held = state.phase === "held";
+  const dist = shotDistanceLabel(shot);
+  const prox = shotProximityLabel(shot, hs.pin);
+  const clubDist = `${shot.club} · ${dist}`;
+  const sotd = state.badge.includes("SHOT OF THE DAY");
+  app().innerHTML = `
+    <div class="shot-replay" data-single-shot="${esc(shot.id)}" data-shot-phase="${state.phase}">
+      <canvas id="hole-canvas" aria-label="Single shot replay"></canvas>
+      <header class="shot-replay-top">
+        <div class="sheet-grab" aria-hidden="true"><i></i></div>
+        <div class="shot-replay-head">
+          <button class="drill-done" data-act="shot-back" aria-label="Back">✕ Back</button>
+          <div class="drill-title"><strong>${esc(clubDist)}</strong><span>Hole ${shot.hole} · ${signedSg(sg?.sg ?? 0)} SG</span></div>
+        </div>
+        <div class="shot-progress"><i style="width:${held ? 100 : Math.round(state.t * 100)}%"></i></div>
+      </header>
+      ${held ? `<div class="shot-callout">${esc(dist)} → ${esc(prox)}</div>` : ""}
+      ${held ? `<div class="shot-dock">
+        ${sotd ? `<div class="shot-dock-top"><span class="sotd-kicker">★ SHOT OF THE DAY</span><span class="sg-pill ${(sg?.sg ?? 0) >= 0 ? "pos" : "neg"}">${signedSg(sg?.sg ?? 0)} SG</span></div>` : ""}
+        <div class="shot-actions">
+          <button class="replay-again" data-act="shot-again">↺ Replay Shot</button>
+          <button class="watch-full" data-act="shot-full">Watch Full Round</button>
+          <button class="to-summary" data-act="shot-back">Summary</button>
+        </div>
+      </div>` : ""}
+    </div>`;
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({ canvas });
+  map.resize();
+  map.setScene({
+    course: c,
+    hole,
+    pin: hs.pin,
+    player: shot.start,
+    target: null,
+    mode: "sat",
+    demoDrag: false,
+    fit: true,
+    fitBounds: [shot.start, shot.end, hs.pin],
+    frameTop: 128,
+    frameBottom: 152,
+    frameLeft: 44,
+    frameRight: 44,
+    tracer: singleShotTracer(shot, state),
+  });
+  map.paintNow();
+  const callout = app().querySelector<HTMLElement>(".shot-callout");
+  const landing = canvas.dataset.landing?.split(",").map(Number);
+  if (callout && landing && Number.isFinite(landing[1])) {
+    const dockTop = app().querySelector<HTMLElement>(".shot-dock")?.getBoundingClientRect().top ?? window.innerHeight - 120;
+    const top = Math.min(dockTop - 52, Math.max(landing[1] + 22, 108));
+    callout.style.top = `${Math.round(top)}px`;
+  }
+  app().querySelectorAll("[data-act=shot-back]").forEach((el) => el.addEventListener("click", () => closeSingleShot()));
+  app().querySelector("[data-act=shot-again]")?.addEventListener("click", () => {
+    if (!singleShot) return;
+    singleShot.phase = "pre_flight";
+    singleShot.t = 0;
+    singleShot.beatMs = 350;
+    singleShotBorn = performance.now();
+    render();
+  });
+  app().querySelector("[data-act=shot-full]")?.addEventListener("click", () => {
+    singleShot = null;
+    summarySheet = null;
+    openTracer(round);
+  });
+  const header = app().querySelector<HTMLElement>(".shot-replay-top");
+  if (header) bindReplaySwipe(header);
+  startSingleShotLoop(round);
+}
+
+function singleShotTracer(shot: Shot, state: NonNullable<typeof singleShot>): TracerShotState {
+  const held = state.phase === "held";
+  const flying = state.phase === "animating";
+  return {
+    hole: shot.hole,
+    shots: [{
+      start: { ...shot.start },
+      end: { ...shot.end },
+      yards: shot.distanceYards,
+      putt: Boolean(shot.putt),
+      label: "1",
+      yardsLabel: shotDistanceLabel(shot),
+    }],
+    activeIndex: 0,
+    t: held ? 1 : flying ? state.t : 0,
+    landed: held ? 1 : 0,
+    pulse: held ? 1 : 0,
+    phase: held ? "held" : flying ? "fly" : "ready",
+    greenZoom: 0,
+    tone: "gold",
+  };
+}
+
+type TracerShotState = import("./map/holeMap").TracerState;
+
+function startSingleShotLoop(round: Round): void {
+  cancelAnimationFrame(singleShotRaf);
+  const tick = (now: number) => {
+    if (!singleShot || screen !== "playback") return;
+    if (singleShot.phase === "pre_flight" && now - singleShotBorn >= singleShot.beatMs) {
+      singleShot.phase = "animating";
+      singleShot.t = 0;
+      singleShotBorn = now;
+      const root = document.querySelector<HTMLElement>("[data-single-shot]");
+      if (root) root.dataset.shotPhase = "animating";
+    }
+    if (singleShot.phase === "animating") {
+      singleShot.t = Math.min(1, (now - singleShotBorn) / 1250);
+      if (singleShot.t >= 1) {
+        singleShot.phase = "held";
+        render();
+        return;
+      }
+      const shot = findShot(round, singleShot.shotId);
+      try {
+        if (shot && map) map.setTracer(singleShotTracer(shot, singleShot));
+      } catch {
+        /* Keep the single-shot clock running even if a tracer frame fails. */
+      }
+      const bar = document.querySelector<HTMLElement>(".shot-progress i");
+      if (bar) bar.style.width = `${Math.round(singleShot.t * 100)}%`;
+    }
+    singleShotRaf = requestAnimationFrame(tick);
+  };
+  singleShotRaf = requestAnimationFrame(tick);
+}
+
+function bindReplaySwipe(zone: HTMLElement): void {
+  let startY = 0;
+  let startT = 0;
+  let activePtr = false;
+  zone.addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    activePtr = true;
+    startY = e.clientY;
+    startT = performance.now();
+  });
+  zone.addEventListener("pointerup", (e) => {
+    if (!activePtr) return;
+    activePtr = false;
+    const dy = e.clientY - startY;
+    const velocity = dy / Math.max(1, performance.now() - startT);
+    if (dy > 90 || velocity > 0.5) closeSingleShot();
+  });
+}
+
+function clubCaption(club: string): string {
+  if (club === "Dr") return "Driver";
+  if (club === "Pt") return "Putter";
+  return club;
+}
+
+function yardsLabel(yards: number, putt: boolean): string {
+  if (putt || yards < 15) return `${Math.max(1, Math.round(yards * 3))} ft`;
+  return `${Math.round(yards)} yd`;
+}
+
+function lerpPoint(a: LatLng, b: LatLng, t: number): LatLng {
+  return { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t };
+}
+
+function firstPlayedHole(round: Round): number {
+  const played = round.holes.find((h) => holeStrokes(h) > 0);
+  return played?.number ?? 1;
+}
+
+function nextPlayedHole(round: Round, from: number): number | null {
+  const next = round.holes.find((h) => h.number > from && holeStrokes(h) > 0);
+  return next?.number ?? null;
+}
+
+function holeResultLabel(score: number, par: number): string {
+  const d = score - par;
+  const name = d <= -2 ? "EAGLE" : d === -1 ? "BIRDIE" : d === 0 ? "PAR" : d === 1 ? "BOGEY" : "DOUBLE";
+  return `${name} · ${score}`;
+}
+
+function tracerScoreText(round: Round): string {
+  let diff = 0;
+  let any = false;
+  for (const h of round.holes) {
+    if (h.number > tracerHole) break;
+    if (h.number === tracerHole && tracerPhase !== "badge" && tracerPhase !== "done") break;
+    if (holeStrokes(h) <= 0) continue;
+    diff += holeStrokes(h) - h.par;
+    any = true;
+  }
+  return any ? formatRel(diff) : "E";
+}
+
+function buildTracerShots(round: Round, holeNo: number): TracerShot[] {
+  const hs = round.holes[holeNo - 1];
+  relinkShots(hs);
+  const swings = swingsOf(hs);
+  const shots: TracerShot[] = swings.map((shot) => ({
+    start: { ...shot.start },
+    end: { ...shot.end },
+    yards: shot.distanceYards,
+    putt: false,
+    label: String(shot.index),
+    yardsLabel: yardsLabel(shot.distanceYards, false),
+  }));
+  const putts = hs.shots.filter((s) => s.putt);
+  if (putts.length) {
+    putts.forEach((shot, i) => {
+      shots.push({
+        start: { ...shot.start },
+        end: { ...shot.end },
+        yards: shot.distanceYards,
+        putt: true,
+        label: `P${i + 1}`,
+        yardsLabel: yardsLabel(shot.distanceYards, true),
+      });
+    });
+    return shots;
+  }
+  if (hs.putts > 0 && swings.length) {
+    const pin = hs.pin;
+    const last = swings[swings.length - 1];
+    let from = { ...last.end };
+    if (yardsBetween(from, pin) < 2.5) {
+      from = lerpPoint(last.start, pin, 0.96);
+      if (yardsBetween(from, pin) < 1.2) from = lerpPoint(last.start, pin, 0.92);
+    }
+    for (let i = 0; i < hs.putts; i++) {
+      const start = i === 0 ? from : lerpPoint(from, pin, i / hs.putts);
+      const end = i === hs.putts - 1 ? { ...pin } : lerpPoint(from, pin, (i + 1) / hs.putts);
+      const yards = yardsBetween(start, end);
+      shots.push({
+        start,
+        end,
+        yards,
+        putt: true,
+        label: `P${i + 1}`,
+        yardsLabel: yardsLabel(yards, true),
+      });
+    }
+  }
+  return shots;
+}
+
+function tracerState(): TracerState {
+  return {
+    hole: tracerHole,
+    shots: tracerShots,
+    activeIndex: tracerShot,
+    t: tracerT,
+    landed: tracerLanded,
+    pulse: tracerPulse,
+    phase: tracerPhase,
+    greenZoom: tracerZoom,
+  };
+}
+
+function tracerCaption(round: Round): string {
+  const hs = round.holes[tracerHole - 1];
+  if (!tracerShots.length) return "No shots on this hole";
+  if (tracerPhase === "badge" || tracerPhase === "done") {
+    return holeResultLabel(holeStrokes(hs), hs.par);
+  }
+  if (tracerPhase === "zoom" || tracerPhase === "reveal") {
+    const putt = tracerShots.find((item, index) => index >= tracerShot && item.putt);
+    if (putt) return `Putt ${putt.label.slice(1)} · ${putt.yardsLabel}`;
+  }
+  const shot = tracerShots[Math.min(tracerShot, tracerShots.length - 1)];
+  if (!shot) return holeResultLabel(holeStrokes(hs), hs.par);
+  if (shot.putt) return `Putt ${shot.label.slice(1)} · ${shot.yardsLabel}`;
+  const swing = swingsOf(hs)[tracerShot];
+  const club = swing ? clubCaption(swing.club) : "Shot";
+  return `Shot ${shot.label} · ${club} · ${shot.yardsLabel}`;
+}
+
+function flightMs(shot: TracerShot | undefined): number {
+  if (!shot) return 700;
+  const base = shot.putt ? 720 : Math.max(900, Math.min(1700, 780 + shot.yards * 2.4));
+  return base / replaySpeed;
+}
+
+function openTracer(round: Round): void {
+  tracerOpen = true;
+  tracerPicker = false;
+  playbackRound = round;
+  beginTracerHole(firstPlayedHole(round), true);
+  render();
+}
+
+function beginTracerHole(holeNo: number, play: boolean): void {
+  const round = playbackRound;
+  if (!round) return;
+  tracerHole = holeNo;
+  playbackHole = holeNo;
+  tracerShots = buildTracerShots(round, holeNo);
+  tracerShot = 0;
+  tracerT = 0;
+  tracerLanded = 0;
+  tracerPulse = 0;
+  tracerHold = 0;
+  tracerZoom = 0;
+  tracerPhase = !tracerShots.length ? "done" : tracerShots[0].putt ? "zoom" : "fly";
+  tracerPlaying = play && tracerShots.length > 0;
+  tracerPicker = false;
+}
+
+function jumpTracerHole(holeNo: number): void {
+  beginTracerHole(holeNo, true);
+  refreshTracer();
+}
+
+function exitTracer(): void {
+  tracerOpen = false;
+  tracerPlaying = false;
+  tracerPicker = false;
+  cancelAnimationFrame(tracerRaf);
+  tracerRaf = 0;
+  render();
+}
+
+function renderTracer(round: Round): void {
+  const c = getCourse(courses, round.courseId);
+  const hole = c.holes[tracerHole - 1];
+  const hs = round.holes[tracerHole - 1];
+  if (!tracerShots.length && holeStrokes(hs) > 0) tracerShots = buildTracerShots(round, tracerHole);
+  const badge = holeResultLabel(holeStrokes(hs), hs.par);
+  app().innerHTML = `
+    <div class="tracer-screen" data-hole="${tracerHole}">
+      <canvas id="hole-canvas" aria-label="Shot tracer replay"></canvas>
+      <header class="tracer-top">
+        <div class="tracer-hole-nav">
+          <button class="hole-step" data-act="tracer-prev" aria-label="Previous hole">‹</button>
+          <button class="tracer-hole" data-act="tracer-holes" aria-label="Choose hole">Hole ${tracerHole}</button>
+          <button class="hole-step" data-act="tracer-next" aria-label="Next hole">›</button>
+        </div>
+        <div class="tracer-meta">PAR ${hs.par} · ${holeYardage(hole, round.teeId)}y</div>
+        <div class="score-gold" id="tracer-score">${tracerScoreText(round)}</div>
+        <button class="tracer-exit" data-act="tracer-exit" aria-label="Exit replay">✕</button>
+      </header>
+      <div class="tracer-badge" id="tracer-badge" ${tracerPhase === "badge" ? "" : "hidden"}>${esc(badge)}</div>
+      <div class="tracer-dock">
+        <button data-act="tracer-prev" aria-label="Previous hole">⏮</button>
+        <button data-act="tracer-play" aria-label="Play or pause">${tracerPlaying ? "❚❚" : "▶"}</button>
+        <button data-act="tracer-next" aria-label="Next hole">⏭</button>
+        <button data-act="tracer-speed">${replaySpeed}×</button>
+        <span class="tracer-caption" id="tracer-caption">${esc(tracerCaption(round))}</span>
+      </div>
+      ${tracerPicker ? tracerPickerHtml(round) : ""}
+      <div class="attrib tracer-attrib">Google · OSM</div>
+    </div>`;
+
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({ canvas });
+  map.resize();
+  map.setScene({
+    course: c,
+    hole,
+    pin: hs.pin,
+    player: hole.teePoint,
+    target: null,
+    mode: "sat",
+    demoDrag: false,
+    fit: true,
+    frameTop: 62,
+    frameBottom: 78,
+    tracer: tracerState(),
+  });
+  map.paintNow();
+  bindTracer(round);
+  tracerEpoch += 1;
+  startTracerLoop(round, tracerEpoch);
+}
+
+function refreshTracer(): void {
+  const round = playbackRound;
+  const screenEl = document.querySelector<HTMLElement>(".tracer-screen");
+  if (!round || !map || !screenEl || screenEl.querySelector(".tracer-picker")) {
+    render();
+    return;
+  }
+  const c = getCourse(courses, round.courseId);
+  const hole = c.holes[tracerHole - 1];
+  const hs = round.holes[tracerHole - 1];
+  screenEl.setAttribute("data-hole", String(tracerHole));
+  screenEl.setAttribute("data-phase", tracerPhase);
+  const holeBtn = screenEl.querySelector(".tracer-hole");
+  if (holeBtn) holeBtn.textContent = `Hole ${tracerHole}`;
+  const meta = screenEl.querySelector(".tracer-meta");
+  if (meta) meta.textContent = `PAR ${hs.par} · ${holeYardage(hole, round.teeId)}y`;
+  const badge = document.getElementById("tracer-badge");
+  if (badge) {
+    badge.hidden = true;
+    badge.textContent = holeResultLabel(holeStrokes(hs), hs.par);
+  }
+  map.setScene({
+    course: c,
+    hole,
+    pin: hs.pin,
+    player: hole.teePoint,
+    target: null,
+    mode: "sat",
+    demoDrag: false,
+    fit: true,
+    frameTop: 62,
+    frameBottom: 78,
+    tracer: tracerState(),
+  });
+  map.paintNow();
+  paintTracer(round);
+  tracerEpoch += 1;
+  startTracerLoop(round, tracerEpoch);
+}
+
+function tracerPickerHtml(round: Round): string {
+  const cell = (n: number): string => {
+    const hs = round.holes[n - 1];
+    const played = holeStrokes(hs) > 0;
+    return `<button class="pick-cell ${n === tracerHole ? "sel" : ""} ${played ? "played" : "unplayed"}" data-tracer-jump="${n}">
+      <strong>${n}</strong>
+      <span>${played ? holeStrokes(hs) : "–"}</span>
+    </button>`;
+  };
+  const grid = (from: number): string => Array.from({ length: 9 }, (_, i) => cell(from + i)).join("");
+  return `<div class="picker-scrim" data-act="tracer-close-picker"></div>
+    <div class="hole-picker tracer-picker" role="dialog" aria-label="Jump to hole">
+      <div class="pick-label">Front 9</div>
+      <div class="pick-grid">${grid(1)}</div>
+      <div class="pick-label">Back 9</div>
+      <div class="pick-grid">${grid(10)}</div>
+    </div>`;
+}
+
+function bindTracer(round: Round): void {
+  app().querySelectorAll<HTMLElement>("[data-act=tracer-prev]").forEach((el) => {
+    el.addEventListener("click", () => jumpTracerHole(tracerHole <= 1 ? 18 : tracerHole - 1));
+  });
+  app().querySelectorAll<HTMLElement>("[data-act=tracer-next]").forEach((el) => {
+    el.addEventListener("click", () => jumpTracerHole(tracerHole >= 18 ? 1 : tracerHole + 1));
+  });
+  app().querySelector("[data-act=tracer-holes]")?.addEventListener("click", () => {
+    tracerPicker = true;
+    tracerPlaying = false;
+    render();
+  });
+  app().querySelector("[data-act=tracer-close-picker]")?.addEventListener("click", () => {
+    tracerPicker = false;
+    if (tracerPhase !== "done" && tracerShots.length) tracerPlaying = true;
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-tracer-jump]").forEach((el) => {
+    el.addEventListener("click", () => jumpTracerHole(Number(el.dataset.tracerJump)));
+  });
+  app().querySelector("[data-act=tracer-exit]")?.addEventListener("click", () => exitTracer());
+  app().querySelector("[data-act=tracer-speed]")?.addEventListener("click", () => {
+    replaySpeed = replaySpeed === 1 ? 2 : 1;
+    const btn = document.querySelector("[data-act=tracer-speed]");
+    if (btn) btn.textContent = `${replaySpeed}×`;
+  });
+  app().querySelector("[data-act=tracer-play]")?.addEventListener("click", () => {
+    if (tracerPhase === "done" || tracerPhase === "badge") {
+      beginTracerHole(tracerHole, true);
+      refreshTracer();
+      return;
+    }
+    tracerPlaying = !tracerPlaying;
+    const btn = document.querySelector("[data-act=tracer-play]");
+    if (btn) btn.textContent = tracerPlaying ? "❚❚" : "▶";
+  });
+  void round;
+}
+
+function paintTracer(round: Round): void {
+  map?.setTracer(tracerState());
+  const caption = document.getElementById("tracer-caption");
+  if (caption) caption.textContent = tracerCaption(round);
+  const score = document.getElementById("tracer-score");
+  if (score) score.textContent = tracerScoreText(round);
+  const badge = document.getElementById("tracer-badge");
+  if (badge) {
+    const hs = round.holes[tracerHole - 1];
+    badge.textContent = holeResultLabel(holeStrokes(hs), hs.par);
+    badge.hidden = tracerPhase !== "badge";
+  }
+  const play = document.querySelector("[data-act=tracer-play]");
+  if (play) play.textContent = tracerPlaying ? "❚❚" : "▶";
+  const screenEl = document.querySelector(".tracer-screen");
+  if (screenEl) screenEl.setAttribute("data-phase", tracerPhase);
+}
+
+function startTracerLoop(round: Round, epoch: number): void {
+  cancelAnimationFrame(tracerRaf);
+  tracerLast = performance.now();
+  const tick = (now: number) => {
+    if (!tracerOpen || screen !== "playback" || epoch !== tracerEpoch) return;
+    const dt = Math.min(50, now - tracerLast);
+    tracerLast = now;
+    if (tracerPlaying && !tracerPicker) advanceTracer(round, dt);
+    if (epoch !== tracerEpoch) return;
+    paintTracer(round);
+    tracerRaf = requestAnimationFrame(tick);
+  };
+  tracerRaf = requestAnimationFrame(tick);
+}
+
+function advanceTracer(round: Round, dt: number): void {
+  if (tracerPhase === "fly") {
+    const shot = tracerShots[tracerShot];
+    tracerT += dt / flightMs(shot);
+    tracerPulse = 0;
+    if (tracerT >= 1) {
+      tracerT = 1;
+      tracerLanded = tracerShot + 1;
+      tracerPhase = "pause";
+      const upcoming = tracerShots[tracerShot + 1];
+      tracerHold = (upcoming?.putt && !shot?.putt ? 350 : 700) / replaySpeed;
+      tracerPulse = 0.02;
+    }
+    return;
+  }
+  if (tracerPhase === "pause") {
+    tracerHold -= dt;
+    tracerPulse = Math.min(1, tracerPulse + dt / (320 / replaySpeed));
+    if (tracerHold <= 0) {
+      const current = tracerShots[tracerShot];
+      const upcoming = tracerShots[tracerShot + 1];
+      if (upcoming?.putt && current && !current.putt && tracerZoom < 1) {
+        tracerPhase = "zoom";
+        tracerPulse = 0;
+        return;
+      }
+      tracerShot += 1;
+      tracerT = 0;
+      tracerPulse = 0;
+      if (tracerShot >= tracerShots.length) {
+        tracerPhase = "badge";
+        tracerHold = 1200 / replaySpeed;
+      } else {
+        tracerPhase = "fly";
+      }
+    }
+    return;
+  }
+  if (tracerPhase === "zoom") {
+    tracerZoom = Math.min(1, tracerZoom + dt / (850 / replaySpeed));
+    if (tracerZoom >= 1) {
+      tracerZoom = 1;
+      tracerPulse = 0;
+      tracerPhase = "reveal";
+      tracerHold = 220 / replaySpeed;
+    }
+    return;
+  }
+  if (tracerPhase === "reveal") {
+    tracerHold -= dt;
+    if (tracerHold <= 0) {
+      if (tracerShots[tracerShot] && !tracerShots[tracerShot].putt) tracerShot += 1;
+      tracerT = 0;
+      tracerPulse = 0;
+      tracerPhase = tracerShot >= tracerShots.length ? "badge" : "fly";
+      if (tracerPhase === "badge") tracerHold = 1200 / replaySpeed;
+    }
+    return;
+  }
+  if (tracerPhase === "badge") {
+    tracerHold -= dt;
+    if (tracerHold <= 0) {
+      const next = nextPlayedHole(round, tracerHole);
+      if (next) {
+        beginTracerHole(next, true);
+        refreshTracer();
+      } else {
+        tracerPhase = "done";
+        tracerPlaying = false;
+      }
+    }
+  }
+}
