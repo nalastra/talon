@@ -337,7 +337,8 @@ export function suggestedCaddieHud(bookCount: number, pref: CourseStartPref | un
 
 export function selectedBookId(books: YardageBook[], courseId: string, remembered: string | null | undefined): string | null {
   const courseBooks = booksForCourse(books, courseId);
-  if (courseBooks.length === 1) return courseBooks[0].id;
+  if (remembered === null) return null;
   if (remembered && courseBooks.some((book) => book.id === remembered)) return remembered;
+  if (courseBooks.length === 1) return courseBooks[0].id;
   return courseBooks[0]?.id ?? null;
 }

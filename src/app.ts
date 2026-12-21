@@ -959,9 +959,8 @@ function openStartSheet(): void {
   const pref = startPrefs[prefs.courseId] ?? {};
   if (pref.teeId) prefs.teeId = pref.teeId;
   startProfileId = pref.profileId ?? null;
-  const courseBooks = booksForCourse(books, prefs.courseId);
   startBookId = selectedBookId(books, prefs.courseId, pref.bookId);
-  startCaddie = suggestedCaddieHud(courseBooks.length, pref);
+  startCaddie = suggestedCaddieHud(startBookId ? 1 : 0, pref);
   startTournament = pref.tournamentLegal ?? settings.tournamentMode;
   screen = "start";
   render();
@@ -6241,15 +6240,19 @@ function renderStartSheet(): void {
           ${bagButtons(profileButtons, startProfileId ?? "default", "data-start-profile")}
           <p class="start-help">Choose which player's bag and carry chart this round uses</p>
         </section>
-        <div class="start-kicker"><span>YARDAGE BOOK</span><span>${courseBooks.length ? `${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} · Auto-selected when only 1 exists` : "Optional"}</span></div>
+        <div class="start-kicker"><span>YARDAGE BOOK</span><span>${courseBooks.length ? `${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} · Optional` : "Optional"}</span></div>
         <section class="start-card">
-          ${prefs.courseId === SAMPLE_COURSE_ID ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : ""}
-          ${courseBooks.length ? courseBooks.map((book) => `
+          ${prefs.courseId === SAMPLE_COURSE_ID && !hasSampleBook() ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : ""}
+          ${courseBooks.length ? `<button class="book-row ${startBookId == null ? "on" : ""}" data-start-book="none">
+              <i class="book-radio"></i>
+              <span><strong>No Yardage Book</strong><small>Play without pins or hole notes</small></span>
+              ${startBookId == null ? `<span class="book-selected">SELECTED</span>` : ""}
+            </button>${courseBooks.map((book) => `
             <button class="book-row ${startBookId === book.id ? "on" : ""}" data-start-book="${esc(book.id)}">
               <i class="book-radio"></i>
               <span><strong>${esc(book.name)}</strong><small>${holesCovered(book)} holes · ${book.shared ? "Shared with you" : `${pinCount(book)} pins`}</small></span>
               ${startBookId === book.id ? `<span class="book-selected">SELECTED</span>` : book.shared ? `<span>☺</span>` : ""}
-            </button>`).join("") : `<button class="book-row" data-act="yardage-book"><i class="book-radio"></i><span><strong>No yardage book · Scout one</strong><small>Optional — never blocks Start</small></span></button>`}
+            </button>`).join("")}` : `<button class="book-row" data-act="yardage-book"><i class="book-radio"></i><span><strong>No yardage book · Scout one</strong><small>Optional — never blocks Start</small></span></button>`}
         </section>
         <div class="start-kicker"><span>ROUND MODE</span></div>
         <section class="start-card">
@@ -6283,7 +6286,11 @@ function renderStartSheet(): void {
   });
   app().querySelectorAll<HTMLElement>("[data-start-book]").forEach((el) => {
     el.addEventListener("click", () => {
-      startBookId = el.dataset.startBook || null;
+      const raw = el.dataset.startBook || "";
+      const picked = raw === "none" || raw === "" ? null : raw;
+      startBookId = picked !== null && picked === startBookId ? null : picked;
+      if (!startPrefs[prefs.courseId]?.caddieTouched) startCaddie = startBookId != null;
+      startPrefs[prefs.courseId] = { ...(startPrefs[prefs.courseId] ?? {}), bookId: startBookId };
       render();
     });
   });
@@ -6538,9 +6545,13 @@ function pinSheetHtml(): string {
     <p class="start-help">Tap a hole row to open it on the map.</p>`;
 }
 
+function hasSampleBook(): boolean {
+  return booksForCourse(books, prefs.courseId).some((book) => book.name === SAMPLE_BOOK_NAME);
+}
+
 function booksShareHtml(): string {
   const courseBooks = booksForCourse(books, prefs.courseId);
-  const sample = prefs.courseId === SAMPLE_COURSE_ID ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : "";
+  const sample = prefs.courseId === SAMPLE_COURSE_ID && !hasSampleBook() ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : "";
   return `${sample}${courseBooks.map((book) => `<div class="plan-card">
       <strong>${esc(book.name)}</strong>
       ${scoutRenameId === book.id ? `<input class="scout-input" data-rename-input="${esc(book.id)}" value="${esc(book.name)}" />` : ""}

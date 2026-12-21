@@ -109,7 +109,8 @@ describe("yardage book share and import", () => {
 
   it("auto-selects the only book and remembers a later choice", () => {
     const only = sampleBook();
-    assert.equal(selectedBookId([only], "reserve-spanos-park", null), only.id);
+    assert.equal(selectedBookId([only], "reserve-spanos-park", undefined), only.id);
+    assert.equal(selectedBookId([only], "reserve-spanos-park", null), null);
     const second = sampleBook("Coach Mike's JTNC Book");
     assert.equal(selectedBookId([only, second], "reserve-spanos-park", second.id), second.id);
     assert.equal(suggestedCaddieHud(1, undefined), true);
@@ -260,8 +261,8 @@ describe("fairway yardage-preserving spread", () => {
 
 describe("V1.8 shell and lag backlog", () => {
   it("bumps the service worker shell cache to v13", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v16/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v16/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v17/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v17/);
   });
 
   it("keeps the expanded lag plot on the active bucket and resets lag state", () => {

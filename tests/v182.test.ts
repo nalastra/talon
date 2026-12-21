@@ -36,7 +36,7 @@ describe("Talon V1.8.2 live mode and review fixes", () => {
   });
 
   it("bumps the service worker shell cache to v15", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v16/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v16/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v17/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v17/);
   });
 });

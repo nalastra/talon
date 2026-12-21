@@ -6,7 +6,7 @@ import { lateralCrossMeters, toLocalMeters, yardsBetween } from "../src/geo";
 import { formatYards } from "../src/geo";
 import { keyboardVisibleHeight } from "../src/keyboard";
 import { buildSampleReserveBook, SAMPLE_BOOK_NAME, SAMPLE_COURSE_ID } from "../src/sampleBook";
-import { forgetBook, type YardageBook } from "../src/yardageBook";
+import { forgetBook, selectedBookId, suggestedCaddieHud, type YardageBook } from "../src/yardageBook";
 
 function blank(id: string, courseId: string): YardageBook {
   return { id, courseId, name: id, shared: false, createdAt: 1, updatedAt: 1, pins: [], plans: {} };
@@ -156,5 +156,35 @@ describe("sample 18-hole yardage book", () => {
         assert.ok(lateral < 30, `hole ${hole.number} ${pin.kind} left the corridor by ${lateral.toFixed(1)} m`);
       }
     }
+  });
+});
+
+describe("start round without a yardage book", () => {
+  it("keeps an explicit No Yardage Book choice even when books exist", () => {
+    const one = blank("only", "reserve");
+    const two = blank("other", "reserve");
+    assert.equal(selectedBookId([one], "reserve", null), null);
+    assert.equal(selectedBookId([one, two], "reserve", null), null);
+    assert.equal(selectedBookId([one], "reserve", undefined), "only");
+    assert.equal(selectedBookId([one, two], "reserve", undefined), "only");
+    assert.equal(selectedBookId([one, two], "reserve", "other"), "other");
+    assert.equal(suggestedCaddieHud(0, undefined), false);
+    assert.equal(suggestedCaddieHud(1, { caddieTouched: false }), true);
+  });
+
+  it("renders No Yardage Book and starts with a null book and standard HUD", () => {
+    const app = readFileSync("src/app.ts", "utf8");
+    const sheet = app.match(/function renderStartSheet\(\): void \{[\s\S]*?\n\}/);
+    assert.ok(sheet);
+    assert.match(sheet[0], /courseBooks\.length \? `<button class="book-row \$\{startBookId == null \? "on" : ""\}" data-start-book="none">/);
+    assert.match(sheet[0], /<strong>No Yardage Book<\/strong><small>Play without pins or hole notes<\/small>/);
+    assert.match(sheet[0], /startBookId == null \? `<span class="book-selected">SELECTED<\/span>`/);
+    assert.match(sheet[0], /book\$\{courseBooks\.length === 1 \? "" : "s"\} · Optional/);
+    assert.match(sheet[0], /!hasSampleBook\(\)/);
+    const pick = app.match(/\[data-start-book\][\s\S]*?startBookId = picked !== null && picked === startBookId \? null : picked;[\s\S]*?startCaddie = startBookId != null;[\s\S]*?bookId: startBookId/);
+    assert.ok(pick);
+    assert.match(app, /function openStartSheet\(\): void \{[\s\S]*?suggestedCaddieHud\(startBookId \? 1 : 0, pref\)/);
+    assert.match(app, /function startRound\(\): void \{[\s\S]*?bookId: startBookId,[\s\S]*?caddieHud: startCaddie,/);
+    assert.match(app, /const id = screen === "scout" \? scoutBookId : active\?\.bookId;[\s\S]*?books\.find\(\(book\) => book\.id === id\) \?\? null/);
   });
 });
