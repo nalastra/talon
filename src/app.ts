@@ -28,7 +28,6 @@ import {
   playsLikeYards,
   pointInPolygon,
   classifyGreenMiss,
-  lateralCrossMeters,
   lateralMissSide,
   pinFitsHole,
   suggestClub,
@@ -39,6 +38,7 @@ import {
 import { HoleMap, type TracerShot, type TracerState } from "./map/holeMap";
 import { keyboardOpen } from "./keyboard";
 import { dropPinAtTarget, pinLabelShifts, scoutPinYards, seedScoutTarget } from "./scoutMode";
+import { buildSampleReserveBook, SAMPLE_BOOK_NAME, SAMPLE_COURSE_ID } from "./sampleBook";
 import { insertSwingBeforePutts } from "./shotOrder";
 import {
   formatMb,
@@ -95,6 +95,7 @@ import {
   createBook,
   duplicateBook,
   encodeShareHash,
+  forgetBook,
   holesCovered,
   importSharedBook,
   labelSides,
@@ -130,7 +131,6 @@ import type {
 import { fetchWind, windArrow } from "./wind";
 
 const GEAR = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
-const FLAG = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 3v18" stroke="currentColor" stroke-width="2" fill="none"/><path d="M7 4h10l-2.2 3.4L17 11H7z" fill="currentColor"/></svg>`;
 const FLAG_GREEN = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><ellipse cx="12" cy="18" rx="8" ry="3" fill="#34D399"/><path d="M8 4v12" stroke="#ECFDF5" stroke-width="1.8"/><path d="M9 4.5h8l-1.8 2.8L17 10H9z" fill="#ECFDF5"/></svg>`;
 
 let courses: CourseData[] = [];
@@ -250,6 +250,9 @@ let scoutEditId: string | null = null;
 let scoutMenu: "root" | "holes" | "sheet" | null = null;
 let scoutRenameId: string | null = null;
 let scoutNewName = "";
+let scoutSheet: "auto" | "up" | "down" = "auto";
+let restoreCamera: { center: LatLng; scale: number; rotation: number } | null = null;
+let skipNextHoleFit = false;
 let profileEditId: string | null = null;
 let startProfileId: string | null = null;
 let startBookId: string | null = null;
@@ -704,6 +707,24 @@ export async function boot(): Promise<void> {
     }
   });
   lockViewport();
+  document.addEventListener("focusin", (event) => {
+    const node = event.target;
+    if (!(node instanceof HTMLElement) || !node.closest(".scout-work")) return;
+    scoutSheet = "up";
+    applyScoutSheet();
+    window.setTimeout(() => {
+      if (node.isConnected) node.scrollIntoView({ block: "center", inline: "nearest" });
+    }, 60);
+  });
+  document.addEventListener("focusout", () => {
+    window.setTimeout(() => {
+      const activeNode = document.activeElement;
+      if (activeNode instanceof HTMLElement && activeNode.closest(".scout-work")) return;
+      if (screen !== "scout") return;
+      scoutSheet = "down";
+      applyScoutSheet();
+    }, 80);
+  });
   render();
 }
 
@@ -1784,6 +1805,7 @@ function renderHole(): void {
   }
   if (caddieOn()) {
     renderCaddieHole();
+    skipNextHoleFit = false;
     return;
   }
   const h = holeData();
@@ -1793,7 +1815,7 @@ function renderHole(): void {
   app().innerHTML = `
     <div class="hole-shell ${viewOnly() ? "view-only" : ""}">
       <header class="hole-header">
-          ${viewOnly() ? `<button class="icon-btn" data-act="view-hole-back" aria-label="Back">‹</button>` : roundEdit ? `<button class="icon-btn" data-act="done-edit" aria-label="Done editing">‹</button>` : holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="icon-btn hole-gear" data-act="settings" aria-label="Settings">${GEAR}</button>`}
+          ${viewOnly() ? `<button class="icon-btn" data-act="view-hole-back" aria-label="Back">‹</button>` : roundEdit ? `<button class="icon-btn" data-act="done-edit" aria-label="Done editing">‹</button>` : holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">⋯</button>`}
           <div class="hole-nav">
             <button class="hole-step" data-act="prev" aria-label="Previous hole">‹</button>
             <button class="hole-num" data-act="holes" aria-label="Choose hole">${h.number}</button>
@@ -1801,7 +1823,6 @@ function renderHole(): void {
             <span class="hole-par">PAR ${hs.par}</span>
           </div>
           <div class="hole-tools">
-            <button class="set-pin-pill" data-act="pin">${FLAG}<span>SET PIN</span></button>
             ${trn ? `<button class="trn-pill" data-act="trn-hold" aria-label="Tournament mode on"><span class="hold"></span>TRN</button>` : ""}
             <button class="score-chip" data-act="scorecard" aria-label="Open scorecard">${formatRel(scoreToPar(active))}</button>
           </div>
@@ -1847,6 +1868,7 @@ function renderHole(): void {
         ${clubSheetOpen ? shotClubSheetHtml() : ""}
       </div>
       <aside class="companion" id="companion"></aside>
+      ${roundMenu ? roundMenuHtml() : ""}
       ${roundSheet ? roundSettingsHtml() : ""}
     </div>`;
 
@@ -1899,6 +1921,10 @@ function renderHole(): void {
   keepEditPlayerOnHole();
   syncMap(true);
   requestAnimationFrame(() => {
+    if (skipNextHoleFit) {
+      skipNextHoleFit = false;
+      return;
+    }
     if (screen === "hole" && map && !shotEditorOpen) syncMap(true);
   });
   updateHoleHud();
@@ -1953,6 +1979,8 @@ function holeFitBounds(h: HoleData): LatLng[] {
 
 function syncMap(fit = false): void {
   if (!map || !active) return;
+  const camera = restoreCamera;
+  restoreCamera = null;
   const h = holeData();
   const headerEl = document.querySelector<HTMLElement>(".hole-header") ?? document.querySelector<HTMLElement>(".caddie-pill");
   const dockEl = document.querySelector<HTMLElement>(".dock") ?? document.querySelector<HTMLElement>(".caddie-dock");
@@ -1976,7 +2004,8 @@ function syncMap(fit = false): void {
     editShots: !viewOnly() && (roundEdit || holeEdit),
     pinEdit: !viewOnly(),
     shots: active.holes[h.number - 1].shots,
-    fit,
+    fit: camera ? false : fit,
+    camera: camera ?? undefined,
     fitAnchor: teeSpot(h),
     fitBounds: framed ? holeFitBounds(h) : undefined,
     frameTop: header,
@@ -2561,12 +2590,23 @@ function roundSettingsHtml(): string {
     </section>`;
 }
 
+function switchHud(): void {
+  if (!active) return;
+  restoreCamera = map?.getCamera() ?? null;
+  skipNextHoleFit = true;
+  active.caddieHud = !active.caddieHud;
+  roundMenu = false;
+  persist();
+  render();
+}
+
 function bindHole(): void {
-  app().querySelector("[data-act=settings]")?.addEventListener("click", () => {
-    roundSheet = true;
+  app().querySelector(".hole-header [data-act=round-menu]")?.addEventListener("click", () => {
+    roundMenu = true;
     render();
   });
-  app().querySelector("[data-act=scorecard]")?.addEventListener("click", () => {
+  bindRoundMenu();
+  app().querySelector(".hole-header [data-act=scorecard]")?.addEventListener("click", () => {
     roundSheet = false;
     screen = "scorecard";
     render();
@@ -2674,7 +2714,7 @@ function syncSheetFocus(): void {
     const body = app().querySelector<HTMLElement>(".sheet-body");
     if (body) body.scrollTop = sheetScrollTop;
   } else if (sheetWasOpen) {
-    app().querySelector<HTMLElement>(".hole-gear")?.focus();
+    app().querySelector<HTMLElement>(".hole-menu")?.focus();
   }
   sheetWasOpen = roundSheet;
 }
@@ -2810,12 +2850,7 @@ function bindRoundSheet(): void {
     persist();
     render();
   });
-  app().querySelector("[data-act=caddie]")?.addEventListener("click", () => {
-    if (!active) return;
-    active.caddieHud = !active.caddieHud;
-    persist();
-    render();
-  });
+  app().querySelector("[data-act=caddie]")?.addEventListener("click", () => switchHud());
   app().querySelectorAll<HTMLElement>(".round-sheet [data-bench]").forEach((el) => {
     el.addEventListener("click", () => {
       settings.sgBenchmark = el.dataset.bench as SgBenchmark;
@@ -4440,6 +4475,8 @@ function bindPlotDots(): void {
         }
       }
       plotDetail = text;
+      app().querySelectorAll(".plot-overlay .plot-dot").forEach((node) => node.classList.remove("on"));
+      el.classList.add("on");
       const detail = document.getElementById("plot-detail");
       const hint = plotExpand === "lag" ? LAG_PLOT_HINT : "Tap a dot for hole, club, distance, and miss";
       if (detail) detail.textContent = text || hint;
@@ -4665,15 +4702,10 @@ function lagPlotHtml(dots: RoundAnalytics["putts"]["lagLeaves"], expanded = fals
     layout.cy,
     { minSep: expanded ? 16 : 14, ringsPx: rings, labelBand: expanded ? 18 : 14, labelGap: expanded ? 16 : 0, labelSep: expanded ? 18 : 14 },
   );
-  const labels = expanded
-    ? separateRadialLabels(placed.map((pt) => radialLabelPoint(pt, layout.cx, layout.cy, 13)), 24)
-    : [];
   const marks = shown.map((dot, index) => {
     const pt = placed[index];
-    const label = labels[index] ?? radialLabelPoint(pt, layout.cx, layout.cy, 10);
     const fill = dot.made ? "#2DD4BF" : dot.feet >= 40 ? "#FB7185" : dot.feet >= 25 ? "#F5B73B" : "#7DD3FC";
-    const tag = expanded ? `<text class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" x="${label.x.toFixed(1)}" y="${label.y.toFixed(1)}" text-anchor="middle" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
-    return `<circle class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
+    return `<circle class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>`;
   }).join("");
   return `<svg class="lag-plot" viewBox="0 0 360 360" style="--plot-aspect: 1" role="img" aria-label="Putting lag leave">
     ${telemetryGreen(layout, greenFt, [3, 6, 10], expanded)}
@@ -5699,41 +5731,55 @@ function carryClubs(): { name: string; clubs: ReturnType<typeof carryChart> } {
   return { name: profile?.name ?? "Default", clubs: carryChart(profile?.clubs ?? settings.clubs) };
 }
 
+function safeMissLabel(miss: SafeMiss): string {
+  if (miss === "L") return "◄ LEFT";
+  if (miss === "R") return "► RIGHT";
+  if (miss === "Short") return "▼ SHORT";
+  if (miss === "Long") return "▲ LONG";
+  return "";
+}
+
 function planDrawerHtml(): string {
   const book = activeBook();
   const plan = planFor(book, active?.currentHole ?? 1);
   const chart = carryClubs();
-  const preview = chart.clubs.slice(-4).map((club) => `${club.name} ${club.carry}`).join(" · ");
-  const miss = plan.safeMiss === "L" ? "◀ LEFT" : plan.safeMiss === "R" ? "RIGHT ▶" : plan.safeMiss ? plan.safeMiss.toUpperCase() : "";
+  const miss = safeMissLabel(plan.safeMiss);
   return `<div class="sheet-scrim-v18" data-act="close-plan"></div>
-    <p class="tap-close" style="position:absolute;left:0;right:0;bottom:min(62%,460px);text-align:center;z-index:8">Tap outside to close</p>
     <section class="plan-sheet" role="dialog" aria-label="Plan">
-      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-grabber" data-plan-drag aria-hidden="true"></div>
+      <div class="plan-body">
       <div class="plan-head">
         <div class="plan-tabs">
           <button class="plan-tab ${planTab === "plan" ? "on" : ""}" data-plan-tab="plan">Hole Plan</button>
-          <button class="plan-tab ${planTab === "carry" ? "on" : ""}" data-plan-tab="carry">Carry Chart · ${esc(chart.name)}</button>
+          <button class="plan-tab ${planTab === "carry" ? "on" : ""}" data-plan-tab="carry">Carry Chart</button>
         </div>
-        <span class="shot-hint">Static ref · No recs</span>
       </div>
       ${planTab === "carry" ? `${bagSwitcherHtml()}${carryTableHtml(chart)}` : `
         <div class="plan-card"><div class="lbl">TEE TARGET</div><strong>${esc(plan.teeTarget || "No notes for this hole")}</strong>${plan.teeTargetNote ? `<p>${esc(plan.teeTargetNote)}</p>` : ""}</div>
         <div class="plan-card"><div class="lbl">SAFE MISS</div><div class="safe-miss-line">${miss ? `<span class="safe-chip">${esc(miss)}</span>` : ""}<p>${esc(plan.safeMissNote || "No safe-miss note")}</p></div></div>
         <div class="plan-card"><div class="lbl">GREEN NOTE</div><strong>${esc(plan.greenNote || "No green note")}</strong></div>
-        <button class="carry-strip plan-card" data-plan-tab="carry"><span><b>Carry Chart · ${esc(chart.name)}</b><small>STATIC · NO RECS</small></span><span>${esc(preview || "Add carry yardages")} ›</span></button>
       `}
       <div class="plan-links">
         <button data-act="scorecard">Scorecard</button>
         <button data-act="round-menu">Round</button>
       </div>
+      </div>
     </section>`;
+}
+
+function bagButtons(options: { id: string; name: string }[], current: string, attr: "data-bag" | "data-start-profile"): string {
+  const many = options.length >= 4 ? " many" : "";
+  return `<div class="start-seg profiles bag-scroll bag-switch${many}" role="group" aria-label="Player bag">
+      ${options.map((profile) => `<button class="${current === profile.id ? "on" : ""}" ${attr}="${esc(profile.id)}">${esc(profile.name)}</button>`).join("")}
+    </div>`;
 }
 
 function bagSwitcherHtml(): string {
   const current = active?.profileId ?? startProfileId ?? "default";
   const options = [{ id: "default", name: "Default" }, ...profiles.map((profile) => ({ id: profile.id, name: profile.name }))];
+  const many = options.length >= 4 ? " many" : "";
   return `<div class="start-kicker bag-kicker"><span>PLAYER BAG</span><span>${esc(carryClubs().name)}</span></div>
-    <div class="start-seg profiles bag-switch" role="group" aria-label="Player bag">
+    <div class="start-seg profiles bag-scroll bag-switch${many}" role="group" aria-label="Player bag">
       ${options.map((profile) => `<button class="${current === profile.id ? "on" : ""}" data-bag="${esc(profile.id)}">${esc(profile.name)}</button>`).join("")}
     </div>`;
 }
@@ -5746,6 +5792,15 @@ function carryTableHtml(chart: { name: string; clubs: ReturnType<typeof carryCha
 }
 
 function bindPlanDrawer(): void {
+  const sheet = app().querySelector<HTMLElement>(".plan-sheet");
+  const body = app().querySelector<HTMLElement>(".plan-body");
+  const grab = app().querySelector<HTMLElement>("[data-plan-drag]");
+  if (sheet && body && grab) {
+    bindSheetDrag(sheet, body, grab, () => {
+      planOpen = false;
+      render();
+    }, 70);
+  }
   app().querySelector("[data-act=close-plan]")?.addEventListener("click", () => {
     planOpen = false;
     render();
@@ -5785,12 +5840,14 @@ function bindPlanDrawer(): void {
 }
 
 function roundMenuHtml(): string {
+  const caddie = Boolean(active?.caddieHud);
   return `<div class="sheet-scrim-v18" data-act="close-menu"></div>
     <section class="round-menu" role="dialog" aria-label="Round">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <button class="menu-row" data-act="scorecard">Scorecard</button>
+      <button class="menu-row" data-act="set-pin">Set Pin</button>
       <button class="menu-row" data-act="settings">Round Settings</button>
-      <button class="menu-row" data-act="toggle-caddie">${active?.caddieHud ? "Use standard HUD" : "Use Caddie HUD"}</button>
+      <button class="menu-row" data-act="toggle-caddie">${caddie ? "Switch to Standard HUD" : "Switch to Caddie HUD"}</button>
       <button class="menu-row" data-act="finish-round">End Round</button>
     </section>`;
 }
@@ -5810,12 +5867,12 @@ function bindRoundMenu(): void {
     roundSheet = true;
     render();
   });
-  app().querySelector("[data-act=toggle-caddie]")?.addEventListener("click", () => {
-    if (!active) return;
-    active.caddieHud = !active.caddieHud;
+  app().querySelector(".round-menu [data-act=set-pin]")?.addEventListener("click", () => {
     roundMenu = false;
-    render();
+    openGreenView();
+    if (liveGpsActive()) lockPinAtGps();
   });
+  app().querySelector(".round-menu [data-act=toggle-caddie]")?.addEventListener("click", () => switchHud());
   app().querySelector(".round-menu [data-act=finish-round]")?.addEventListener("click", () => askFinishRound());
 }
 
@@ -5895,31 +5952,15 @@ function paintMapOverlays(): void {
       if (chip.innerHTML !== html) chip.innerHTML = html;
     }
   }
-  if (screen === "hole" && target && player) {
-    const pt = map.project(target);
-    const chip = ensureOverlay(host, ".target-chip", "target-chip");
-    const crowded = pins.some((pin) => {
-      const pinPt = map!.project(pin.at);
-      return Math.hypot(pinPt.x - pt.x, pinPt.y - pt.y) < 130;
-    });
-    chip.classList.toggle("above", crowded);
-    chip.classList.toggle("left", !crowded && pt.x + 156 >= width);
-    chip.style.left = `${pt.x}px`;
-    chip.style.top = `${pt.y}px`;
-    const yards = Math.round(yardsBetween(player, target));
-    const lateral = Math.round(Math.abs(lateralCrossMeters(player, currentPin(), target)) * 1.0936133);
-    const side = lateralMissSide(player, currentPin(), target);
-    chip.textContent = `${yards} yd · ${lateral} ${side}`;
+  host.querySelector(".target-chip")?.remove();
+  host.querySelectorAll(".scout-leg").forEach((node) => node.remove());
+  const aimPointLive = screen === "scout" ? scoutTarget : screen === "hole" ? target : null;
+  const aimFrom = screen === "scout" ? origin : player;
+  const aimPin = screen === "scout" ? scoutHoleData().pin : screen === "hole" ? currentPin() : null;
+  if (aimPointLive && aimFrom && aimPin) {
+    paintAimCard(host, aimPointLive, Math.round(yardsBetween(aimPointLive, aimPin)), Math.round(yardsBetween(aimFrom, aimPointLive)));
   } else {
-    host.querySelector(".target-chip")?.remove();
-  }
-  if (screen === "scout" && scoutTarget) {
-    const tee = origin;
-    const pin = scoutHoleData().pin;
-    paintScoutLeg(host, "tee", tee, scoutTarget, `${Math.round(yardsBetween(tee, scoutTarget))} yd`);
-    paintScoutLeg(host, "green", scoutTarget, pin, `${Math.round(yardsBetween(scoutTarget, pin))} yd`);
-  } else {
-    host.querySelectorAll(".scout-leg").forEach((node) => node.remove());
+    host.querySelector(".aim-card")?.remove();
   }
   const popId = screen === "scout" ? scoutEditId : pinPopover;
   const popPin = popId ? pins.find((item) => item.id === popId) : undefined;
@@ -5934,15 +5975,52 @@ function paintMapOverlays(): void {
   }
 }
 
-function paintScoutLeg(host: HTMLElement, leg: "tee" | "green", from: LatLng, to: LatLng, label: string): void {
+function paintAimCard(host: HTMLElement, aim: LatLng, toGreen: number, toTarget: number): void {
   if (!map) return;
-  const a = map.project(from);
-  const b = map.project(to);
-  const chip = ensureOverlay(host, `.scout-leg[data-leg="${leg}"]`, "scout-leg");
-  chip.dataset.leg = leg;
-  chip.style.left = `${(a.x + b.x) / 2}px`;
-  chip.style.top = `${(a.y + b.y) / 2}px`;
-  chip.textContent = label;
+  const pt = map.project(aim);
+  const card = ensureOverlay(host, ".aim-card", "aim-card");
+  const cardW = 118;
+  const cardH = 108;
+  const gap = 22;
+  const width = host.clientWidth || 500;
+  const height = host.clientHeight || 700;
+  let left = pt.x + gap;
+  if (left + cardW > width - 8) left = pt.x - gap - cardW;
+  if (left < 8) left = Math.max(8, Math.min(width - cardW - 8, pt.x + gap));
+  if (left < 148 && pt.y < 340 && pt.x + gap + cardW <= width - 8) left = pt.x + gap;
+  const top = Math.max(8, Math.min(height - cardH - 8, pt.y - cardH / 2));
+  if (top < 176 && left + cardW > width - 112) {
+    const flipped = pt.x - gap - cardW;
+    if (flipped >= 8) left = flipped;
+  }
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+  const html = `<span>TARGET → GREEN</span><strong>${toGreen}</strong><i></i><span>BALL → TARGET</span><strong>${toTarget}</strong>`;
+  if (card.innerHTML !== html) card.innerHTML = html;
+}
+
+function loadSampleBook(stayInScout: boolean): void {
+  if (prefs.courseId !== SAMPLE_COURSE_ID) {
+    toast("The sample book is for The Reserve at Spanos Park");
+    return;
+  }
+  const template = buildSampleReserveBook(course(), prefs.teeId);
+  const book = createBook(template.courseId, SAMPLE_BOOK_NAME, books);
+  book.pins = template.pins.map((pin) => ({ ...pin, id: `${book.id}-${pin.id}`, at: { ...pin.at } }));
+  book.plans = Object.fromEntries(Object.entries(template.plans).map(([hole, plan]) => [hole, { ...plan }]));
+  books.push(book);
+  scoutBookId = book.id;
+  startBookId = book.id;
+  scoutEditId = null;
+  scoutRenameId = null;
+  startPrefs[prefs.courseId] = { ...(startPrefs[prefs.courseId] ?? {}), bookId: book.id };
+  persist();
+  toast(`Loaded ${book.name}`);
+  if (stayInScout && screen === "scout") {
+    refreshScoutWork();
+    paintMapOverlays();
+  }
+  render();
 }
 
 function bindPinNode(el: HTMLElement): void {
@@ -6028,7 +6106,10 @@ function renderCaddieHole(): void {
           ${tournamentOn() ? `<span class="trn-badge">TOURNAMENT<br>USGA 4.3</span>` : ""}
         </button>
       </div>
-      <div class="caddie-yards" id="caddie-yards"></div>
+      <div class="caddie-yard-stack">
+        <div class="caddie-yards" id="caddie-yards"></div>
+        <button class="caddie-green" data-act="green">Green</button>
+      </div>
       ${shotWaitMap ? `<div class="map-wait">${shotDraft.club ? `Tap the map to log ${esc(shotDraft.club)}` : "Tap the spot, then pick a club"}</div>` : ""}
       <div class="caddie-dock">
         <button data-act="plan">Plan</button>
@@ -6106,6 +6187,7 @@ function updateCaddieHud(): void {
 }
 
 function bindCaddieHole(): void {
+  app().querySelector("[data-act=green]")?.addEventListener("click", () => openGreenView());
   app().querySelector("[data-act=plan]")?.addEventListener("click", () => {
     planOpen = true;
     planTab = "plan";
@@ -6115,7 +6197,7 @@ function bindCaddieHole(): void {
   app().querySelector("[data-act=shot]")?.addEventListener("click", () => openShotSheet());
   app().querySelector("[data-act=prev]")?.addEventListener("click", () => changeHole(-1));
   app().querySelector("[data-act=next]")?.addEventListener("click", () => changeHole(1));
-  app().querySelectorAll<HTMLElement>("[data-act=round-menu]").forEach((el) => {
+  app().querySelectorAll<HTMLElement>(".caddie-menu, .caddie-pill").forEach((el) => {
     el.addEventListener("click", () => {
       roundMenu = true;
       render();
@@ -6148,15 +6230,14 @@ function renderStartSheet(): void {
             ${c.teeSets.map((teeSet) => `<button class="${teeSet.id === prefs.teeId ? "on" : ""}" data-start-tee="${esc(teeSet.id)}"><i style="background:${teeDotColor(teeSet)}"></i>${esc(teeShortName(teeSet))}</button>`).join("")}
           </div>
         </section>
-        <div class="start-kicker"><span>PLAYER BAG</span><button class="book-actions" data-act="profiles" style="min-height:44px;border:0;background:transparent;color:#2dd4bf;font-weight:800">Profiles</button></div>
-        <section class="start-card">
-          <div class="start-seg profiles" role="group" aria-label="Player bag">
-            ${profileButtons.map((profile) => `<button class="${(startProfileId ?? "default") === profile.id ? "on" : ""}" data-start-profile="${esc(profile.id)}">${esc(profile.name)}</button>`).join("")}
-          </div>
+        <div class="start-kicker bag-head"><span>PLAYER BAG</span><button class="profile-pill" data-act="profiles">Profiles</button></div>
+        <section class="start-card bag-card">
+          ${bagButtons(profileButtons, startProfileId ?? "default", "data-start-profile")}
           <p class="start-help">Choose which player's bag and carry chart this round uses</p>
         </section>
         <div class="start-kicker"><span>YARDAGE BOOK</span><span>${courseBooks.length ? `${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} · Auto-selected when only 1 exists` : "Optional"}</span></div>
         <section class="start-card">
+          ${prefs.courseId === SAMPLE_COURSE_ID ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : ""}
           ${courseBooks.length ? courseBooks.map((book) => `
             <button class="book-row ${startBookId === book.id ? "on" : ""}" data-start-book="${esc(book.id)}">
               <i class="book-radio"></i>
@@ -6210,6 +6291,7 @@ function renderStartSheet(): void {
     render();
   });
   app().querySelector("[data-act=confirm-start]")?.addEventListener("click", () => requestStartRound());
+  app().querySelector("[data-act=load-sample]")?.addEventListener("click", () => loadSampleBook(false));
   app().querySelector("[data-act=yardage-book]")?.addEventListener("click", () => openScout());
   app().querySelector("[data-act=profiles]")?.addEventListener("click", () => {
     screen = "profiles";
@@ -6253,11 +6335,47 @@ function ensureScoutTarget(): void {
   scoutTargetHole = scoutHole;
 }
 
+function scoutIsExpanded(): boolean {
+  if (document.documentElement.classList.contains("kb-open")) return true;
+  if (scoutSheet === "up") return true;
+  if (scoutSheet === "down") return false;
+  return scoutTool === "plan" || scoutTool === "books" || scoutMenu != null;
+}
+
 function scoutFrameBottom(): number {
   const work = document.querySelector<HTMLElement>(".scout-work");
   const height = work?.getBoundingClientRect().height ?? 0;
   const screenH = document.querySelector<HTMLElement>(".scout-screen")?.clientHeight ?? 640;
-  return Math.ceil(Math.min(height || screenH * 0.26, screenH * 0.28)) + 8;
+  const cap = scoutIsExpanded() ? 0.74 : 0.32;
+  const fallback = scoutIsExpanded() ? 0.62 : 0.28;
+  return Math.ceil(Math.min(height || screenH * fallback, screenH * cap)) + 8;
+}
+
+function applyScoutSheet(): void {
+  const work = document.querySelector<HTMLElement>(".scout-work");
+  if (!work || screen !== "scout" || !map) return;
+  work.classList.toggle("expanded", scoutIsExpanded());
+  requestAnimationFrame(() => {
+    if (!map || screen !== "scout") return;
+    const hole = scoutHoleData();
+    map.setScene({
+      course: course(),
+      hole,
+      pin: hole.pin,
+      player: scoutTee(),
+      target: scoutTarget,
+      mode: settings.mapMode,
+      demoDrag: false,
+      fit: true,
+      frameTop: 168,
+      frameBottom: scoutFrameBottom(),
+      view: "hole",
+      pinEdit: false,
+      scoutTap: false,
+      placeHold: false,
+    });
+    paintMapOverlays();
+  });
 }
 
 function renderScout(): void {
@@ -6275,7 +6393,7 @@ function renderScout(): void {
         </div>
       </div>
       <div class="caddie-yards scout-yards" id="scout-yards"></div>
-      <div class="scout-work"></div>
+      <div class="scout-work ${scoutIsExpanded() ? "expanded" : ""}"></div>
     </div>`;
   refreshScoutWork();
   updateScoutYards();
@@ -6337,9 +6455,11 @@ function refreshScoutWork(): void {
   const book = activeBook();
   const plan = planFor(book, scoutHole);
   const pins = holePins(scoutHole);
+  work.classList.toggle("expanded", scoutIsExpanded());
   work.innerHTML = `
+    <div class="sheet-grabber scout-grab" data-scout-drag role="slider" aria-label="Resize sheet" aria-valuemin="0" aria-valuemax="1" aria-valuenow="${scoutIsExpanded() ? 1 : 0}"></div>
     <div class="scout-tools">
-      <button class="scout-tool ${scoutTool === "pin" ? "on" : ""}" data-scout-tool="pin">Drop Pin</button>
+      <button class="scout-tool ${scoutTool === "pin" ? "on" : ""}" data-scout-tool="pin">Pins</button>
       <button class="scout-tool ${scoutTool === "plan" ? "on" : ""}" data-scout-tool="plan">Hole Plan</button>
       <button class="scout-tool ${scoutTool === "books" ? "on" : ""}" data-scout-tool="books">Books / Share</button>
       <button class="scout-more" data-scout-tool="menu" aria-label="Course menu">⋯</button>
@@ -6413,7 +6533,8 @@ function pinSheetHtml(): string {
 
 function booksShareHtml(): string {
   const courseBooks = booksForCourse(books, prefs.courseId);
-  return `${courseBooks.map((book) => `<div class="plan-card">
+  const sample = prefs.courseId === SAMPLE_COURSE_ID ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : "";
+  return `${sample}${courseBooks.map((book) => `<div class="plan-card">
       <strong>${esc(book.name)}</strong>
       ${scoutRenameId === book.id ? `<input class="scout-input" data-rename-input="${esc(book.id)}" value="${esc(book.name)}" />` : ""}
       <div class="book-actions">
@@ -6421,7 +6542,7 @@ function booksShareHtml(): string {
         <button data-dup-book="${esc(book.id)}">Duplicate</button>
         <button data-share-book="${esc(book.id)}">Share / Export</button>
         <button data-rename-book="${esc(book.id)}">Rename</button>
-        <button data-delete-book="${esc(book.id)}">Delete</button>
+        <button class="book-delete" data-delete-book="${esc(book.id)}">Delete</button>
       </div>
     </div>`).join("")}
     <input class="scout-input" data-new-book-name value="${esc(scoutNewName)}" placeholder="New book name" />
@@ -6472,16 +6593,50 @@ function bindScout(): void {
   });
 }
 
+function bindScoutDrag(): void {
+  const grab = app().querySelector<HTMLElement>("[data-scout-drag]");
+  if (!grab) return;
+  let startY = 0;
+  let pointerId = -1;
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== pointerId) return;
+    const dy = event.clientY - startY;
+    if (dy < -24) scoutSheet = "up";
+    else if (dy > 24) scoutSheet = "down";
+    else return;
+    pointerId = -1;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    applyScoutSheet();
+  };
+  const up = () => {
+    pointerId = -1;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  grab.addEventListener("pointerdown", (event) => {
+    if (event.button != null && event.button !== 0) return;
+    pointerId = event.pointerId;
+    startY = event.clientY;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  });
+}
+
 function bindScoutWork(): void {
+  bindScoutDrag();
+  app().querySelector("[data-act=load-sample]")?.addEventListener("click", () => loadSampleBook(true));
   app().querySelectorAll<HTMLElement>("[data-scout-tool]").forEach((el) => {
     el.addEventListener("click", () => {
       const tool = el.dataset.scoutTool;
       scoutMenu = tool === "menu" ? "root" : null;
+      if (tool === "pin" && scoutTool === "pin") scoutSheet = "up";
+      else scoutSheet = "auto";
       if (tool === "pin" || tool === "plan" || tool === "books" || tool === "menu") scoutTool = tool;
       if (tool !== "pin") scoutEditId = null;
       if (tool !== "books") scoutRenameId = null;
       refreshScoutWork();
-      paintMapOverlays();
+      applyScoutSheet();
     });
   });
   app().querySelectorAll<HTMLElement>("[data-kind]").forEach((el) => {
@@ -6637,9 +6792,19 @@ function bindScoutWork(): void {
         action: "Delete",
         tone: "danger",
         onConfirm: () => {
-          books = books.filter((book) => book.id !== id);
-          if (scoutBookId === id) scoutBookId = booksForCourse(books, prefs.courseId)[0]?.id ?? null;
+          const forgotten = forgetBook(books, id);
+          books = forgotten.books;
+          scoutEditId = null;
+          scoutRenameId = null;
+          if (scoutBookId === id) scoutBookId = forgotten.nextId;
+          if (startBookId === id) startBookId = forgotten.nextId;
+          if (active?.bookId === id) active.bookId = null;
+          if (forgotten.courseId && startPrefs[forgotten.courseId]?.bookId === id) {
+            startPrefs[forgotten.courseId] = { ...startPrefs[forgotten.courseId], bookId: forgotten.nextId };
+          }
           persist();
+          refreshScoutWork();
+          paintMapOverlays();
           render();
         },
       });

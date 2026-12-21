@@ -274,9 +274,13 @@ export function lagLeaveSummary(dots: Array<{ feet: number; leaveFt: number; mad
   return { avgLeaveFt, pctOfStart };
 }
 
-export function lagLeaveCallout(dot: { feet: number; leaveFt: number; made: boolean; putts: number }): string {
+export function lagLeaveCallout(dot: { hole?: number; feet: number; leaveFt: number; made: boolean; putts: number }): string {
   const start = Math.round(dot.feet);
   const puttWord = dot.putts === 1 ? "1-putt" : `${dot.putts}-putt`;
+  if (dot.hole) {
+    const leave = dot.made ? "holed" : `${Math.round(dot.leaveFt)} ft leave`;
+    return `Hole ${dot.hole} · ${start} ft start · ${leave} · ${dot.putts} putt${dot.putts === 1 ? "" : "s"}`;
+  }
   if (dot.made) return `${start} ft → holed (${puttWord})`;
   return `${start} ft → ${Math.round(dot.leaveFt)} ft left (${puttWord})`;
 }

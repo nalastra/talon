@@ -159,6 +159,14 @@ export function booksForCourse(books: YardageBook[], courseId: string): YardageB
   return books.filter((book) => book.courseId === courseId);
 }
 
+/** Drop one book and point the course at the next remaining book, if any. */
+export function forgetBook(books: YardageBook[], id: string): { books: YardageBook[]; nextId: string | null; courseId: string | null } {
+  const removed = books.find((book) => book.id === id) ?? null;
+  const nextBooks = books.filter((book) => book.id !== id);
+  const nextId = removed ? (nextBooks.find((book) => book.courseId === removed.courseId)?.id ?? null) : null;
+  return { books: nextBooks, nextId, courseId: removed?.courseId ?? null };
+}
+
 export function sharePayload(book: YardageBook): SharePayload {
   return {
     v: 1,

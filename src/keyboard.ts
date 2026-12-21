@@ -20,7 +20,11 @@ function applyKeyboard(scrollFocused: boolean): void {
     root.classList.remove("kb-open");
     return;
   }
-  const inset = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
+  let inset = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
+  const standalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+  if (inset < 120 && standalone) inset = Math.round(Math.min(window.innerHeight * 0.46, 340));
   root.style.setProperty("--kb-inset", `${Math.round(inset)}px`);
   root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
   root.classList.toggle("kb-open", inset > 24);

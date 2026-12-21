@@ -176,6 +176,7 @@ export class HoleMap {
   private greenTapPin = false;
   private frameMode: "overview" | "approach" = "overview";
   private fitted = false;
+  private cameraHold: { center: LatLng; scale: number; rotation: number; until: number } | null = null;
   private dragMoved = false;
   private shotDown = { x: 0, y: 0 };
 
@@ -260,6 +261,7 @@ export class HoleMap {
     frameMode?: "overview" | "approach";
     scoutTap?: boolean;
     greenTapPin?: boolean;
+    camera?: { center: LatLng; scale: number; rotation: number };
   }): void {
     const holeChanged = this.hole?.number !== args.hole.number || this.course?.id !== args.course.id;
     const nextTop = args.frameTop ?? 0;
@@ -308,7 +310,18 @@ export class HoleMap {
     if (args.frameMode !== undefined) this.frameMode = args.frameMode;
     if (!this.placeHold) this.clearPlaceHoldTimer();
     const tracerZoom = this.tracer?.greenZoom ?? 0;
-    const shouldFit = !this.placeFocus && !this.shotAdjust && !this.puttAdjust && tracerZoom <= 0 && (args.fit || holeChanged || frameChanged || modeChanged || !this.fitted);
+    if (args.camera) {
+      this.cameraHold = {
+        center: { ...args.camera.center },
+        scale: args.camera.scale,
+        rotation: args.camera.rotation,
+        until: performance.now() + 700,
+      };
+    } else if (args.fit) {
+      this.cameraHold = null;
+    }
+    const holdingCamera = Boolean(this.cameraHold && performance.now() < this.cameraHold.until);
+    const shouldFit = !args.camera && !holdingCamera && !this.placeFocus && !this.shotAdjust && !this.puttAdjust && tracerZoom <= 0 && (args.fit || holeChanged || frameChanged || modeChanged || !this.fitted);
     if (shouldFit) {
       this.rotation = this.holeRotation(args.hole);
       if (this.frameMode === "approach" && this.player && this.pin && this.view === "hole") {
@@ -318,6 +331,12 @@ export class HoleMap {
     if (args.editPoint && this.view === "edit") this.center = { ...args.editPoint };
     // A mid-zoom refit snaps the hole camera and then the green tween, which reads as a jump.
     if (shouldFit) this.fitView();
+    if (args.camera) {
+      this.center = { ...args.camera.center };
+      this.scale = args.camera.scale;
+      this.rotation = args.camera.rotation;
+      this.fitted = true;
+    }
     if (this.tracer) {
       if (tracerZoom <= 0 || holeChanged) this.rememberTracerHoleCam();
       this.syncTracerCamera(this.tracer);
@@ -367,6 +386,9 @@ export class HoleMap {
   }
   getPin(): LatLng | null {
     return this.pin;
+  }
+  getCamera(): { center: LatLng; scale: number; rotation: number } {
+    return { center: { ...this.center }, scale: this.scale, rotation: this.rotation };
   }
   getCenter(): LatLng {
     const focus = this.focusScreen();
@@ -564,7 +586,13 @@ export class HoleMap {
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = "high";
-    if (this.hole && sizeChanged && !this.placeFocus && !this.shotAdjust && !this.puttAdjust) this.fitView();
+    const hold = this.cameraHold && performance.now() < this.cameraHold.until ? this.cameraHold : null;
+    if (hold) {
+      this.center = { ...hold.center };
+      this.scale = hold.scale;
+      this.rotation = hold.rotation;
+      this.fitted = true;
+    } else if (this.hole && sizeChanged && !this.placeFocus && !this.shotAdjust && !this.puttAdjust) this.fitView();
     if ((this.shotAdjust || this.puttAdjust) && sizeChanged) this.viewShiftY = -this.adjustInset / 2;
     if (this.tracer) {
       // Size changes refit the hole first. Save that framing, then restore the in-flight green zoom.
@@ -1235,7 +1263,11 @@ export class HoleMap {
       this.requestDraw();
       this.onChange?.();
     } else if (this.dragging === "pin") {
-      this.pin = this.fromScreen(pt.x, pt.y);
+      let next = this.fromScreen(pt.x, pt.y);
+      if (this.view === "green" && this.hole && !pointInPolygon(next, this.hole.greenPolygon)) {
+        next = nearestPointOnPolygon(next, this.hole.greenPolygon);
+      }
+      this.pin = next;
       this.lastPtr = pt;
       this.requestDraw();
       this.onChange?.();
