@@ -769,6 +769,11 @@ button { cursor: pointer; }
 }
 .fmb-rail.wide-yards .bf { font-size: 14px; letter-spacing: -0.03em; }
 .fmb-rail.wide-yards .mid { font-size: 24px; letter-spacing: -0.05em; }
+.fmb.digits-5 .bf, .fmb-rail.digits-5 .bf { font-size: 13px; }
+.fmb.digits-5 .mid, .fmb-rail.digits-5 .mid { font-size: 18px; letter-spacing: -0.05em; }
+.fmb.digits-6 .bf, .fmb-rail.digits-6 .bf { font-size: 12px; }
+.fmb.digits-6 .mid, .fmb-rail.digits-6 .mid { font-size: 15px; letter-spacing: -0.06em; }
+.fmb .bf, .fmb .mid { max-width: 100%; overflow: hidden; }
 .util {
   min-height: 36px;
   border-radius: 12px;
@@ -4345,6 +4350,31 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   width: 100%;
   height: 100%;
 }
+.caddie-top {
+  position: absolute;
+  top: calc(10px + var(--sat-top));
+  left: 12px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 120px);
+}
+.caddie-menu {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 14px;
+  background: #111822;
+  color: #f5f8fb;
+  font-size: 22px;
+  font-weight: 800;
+}
+.caddie-top .caddie-pill {
+  position: static;
+  max-width: min(300px, calc(100% - 52px));
+}
 .caddie-pill, .scout-head {
   position: absolute;
   top: calc(10px + var(--sat-top));
@@ -4406,6 +4436,18 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .caddie-yards .lbl { color: #8fa3b8; font-size: 10px; font-weight: 800; letter-spacing: 0.06em; }
 .caddie-yards .bf { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
 .caddie-yards .mid { font-size: 36px; font-weight: 850; font-variant-numeric: tabular-nums; line-height: 1; margin: 2px 0 6px; }
+.caddie-yards .bf, .caddie-yards .mid { max-width: 100%; overflow: hidden; white-space: nowrap; }
+.caddie-yards.wide-yards { width: 108px; padding-left: 6px; padding-right: 6px; }
+.caddie-yards.wide-yards .bf { font-size: 18px; letter-spacing: -0.03em; }
+.caddie-yards.wide-yards .mid { font-size: 26px; letter-spacing: -0.04em; }
+.caddie-yards.digits-5 { width: 120px; }
+.caddie-yards.digits-5 .bf { font-size: 16px; }
+.caddie-yards.digits-5 .mid { font-size: 22px; letter-spacing: -0.05em; }
+.caddie-yards.digits-6 { width: 128px; }
+.caddie-yards.digits-6 .bf { font-size: 14px; }
+.caddie-yards.digits-6 .mid { font-size: 18px; letter-spacing: -0.06em; }
+.bag-kicker { margin-top: 8px; }
+.bag-switch { margin-bottom: 8px; }
 .caddie-yards .pin-row {
   margin-top: 8px;
   padding-top: 8px;
@@ -4818,7 +4860,9 @@ body:has(.round-menu) .toast.undo {
   .start-head { max-width: 380px; }
   .start-screen .start-card:first-child { max-width: 380px; }
   .start-cards { margin-top: 28px; }
+  .caddie-top { max-width: calc(100% - 108px); }
   .caddie-pill, .scout-head { max-width: 360px; }
+  .caddie-top .caddie-pill { max-width: min(292px, calc(100% - 52px)); }
 }
 @media (min-width: 700px) {
   .shot-sheet, .plan-sheet, .scout-work, .round-menu {

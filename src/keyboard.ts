@@ -1,6 +1,7 @@
 import { keyboardInset } from "./scoutMode";
 
 let installed = false;
+let scrollAfterFocus = false;
 
 function typingTarget(node: EventTarget | null): node is HTMLInputElement | HTMLTextAreaElement {
   return node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
@@ -10,10 +11,10 @@ export function keyboardOpen(): boolean {
   return typingTarget(document.activeElement);
 }
 
-function applyKeyboard(): void {
+function applyKeyboard(scrollFocused: boolean): void {
   const root = document.documentElement;
   const vv = window.visualViewport;
-  if (!keyboardOpen() || !vv) {
+  if (!keyboardOpen() || !vv || vv.scale > 1.01) {
     root.style.setProperty("--kb-inset", "0px");
     root.style.setProperty("--vvh", `${Math.round(window.innerHeight)}px`);
     root.classList.remove("kb-open");
@@ -24,7 +25,7 @@ function applyKeyboard(): void {
   root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
   root.classList.toggle("kb-open", inset > 24);
   const focused = document.activeElement;
-  if (typingTarget(focused)) {
+  if (scrollFocused && typingTarget(focused)) {
     focused.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 }
@@ -32,15 +33,20 @@ function applyKeyboard(): void {
 export function installKeyboardAvoidance(): void {
   if (installed) return;
   installed = true;
-  const sync = () => applyKeyboard();
   document.addEventListener("focusin", () => {
-    requestAnimationFrame(sync);
+    scrollAfterFocus = true;
+    requestAnimationFrame(() => applyKeyboard(true));
   });
   document.addEventListener("focusout", () => {
-    window.setTimeout(sync, 40);
+    scrollAfterFocus = false;
+    window.setTimeout(() => applyKeyboard(false), 40);
   });
-  window.visualViewport?.addEventListener("resize", sync);
-  window.visualViewport?.addEventListener("scroll", sync);
-  window.addEventListener("resize", sync);
-  applyKeyboard();
+  window.visualViewport?.addEventListener("resize", () => {
+    const shouldScroll = scrollAfterFocus;
+    scrollAfterFocus = false;
+    applyKeyboard(shouldScroll);
+  });
+  window.visualViewport?.addEventListener("scroll", () => applyKeyboard(false));
+  window.addEventListener("resize", () => applyKeyboard(false));
+  applyKeyboard(false);
 }

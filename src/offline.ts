@@ -2,7 +2,7 @@ import { satelliteProvider } from "./map/tileProvider";
 import type { CourseData } from "./types";
 
 export const TILE_CACHE = "ace-golf-sat-v1";
-export const SHELL_CACHE = "rangefinder-shell-v14";
+export const SHELL_CACHE = "rangefinder-shell-v15";
 
 export interface CacheStatus {
   coursesCached: number;
