@@ -5051,7 +5051,7 @@ html.kb-open .drill-sheet {
   max-height: calc(var(--vvh) - 64px);
 }
 html.kb-open .scout-work {
-  max-height: calc(var(--vvh) - var(--kb-inset) - 8px);
+  max-height: calc(var(--vvh) - 8px);
   overflow: auto;
 }
 html.kb-open .profiles-screen,

@@ -11,6 +11,11 @@ export function keyboardOpen(): boolean {
   return typingTarget(document.activeElement);
 }
 
+/** One visible height. Mobile browsers already shrink visualViewport for the keyboard, so this does not subtract the inset a second time. */
+export function keyboardVisibleHeight(viewportHeight: number, innerHeight: number, inset: number): number {
+  return Math.min(viewportHeight, Math.max(120, innerHeight - inset));
+}
+
 function applyKeyboard(scrollFocused: boolean): void {
   const root = document.documentElement;
   const vv = window.visualViewport;
@@ -26,7 +31,8 @@ function applyKeyboard(scrollFocused: boolean): void {
     Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
   if (inset < 120 && standalone) inset = Math.round(Math.min(window.innerHeight * 0.46, 340));
   root.style.setProperty("--kb-inset", `${Math.round(inset)}px`);
-  root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+  const visibleHeight = keyboardVisibleHeight(vv.height, window.innerHeight, inset);
+  root.style.setProperty("--vvh", `${Math.round(visibleHeight)}px`);
   root.classList.toggle("kb-open", inset > 24);
   const focused = document.activeElement;
   if (scrollFocused && typingTarget(focused)) {

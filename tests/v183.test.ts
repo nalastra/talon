@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parseCourseFile, selectedTeePoint, type RawFile } from "../src/courses";
 import { lateralCrossMeters, toLocalMeters, yardsBetween } from "../src/geo";
+import { formatYards } from "../src/geo";
+import { keyboardVisibleHeight } from "../src/keyboard";
 import { buildSampleReserveBook, SAMPLE_BOOK_NAME, SAMPLE_COURSE_ID } from "../src/sampleBook";
 import { forgetBook, type YardageBook } from "../src/yardageBook";
 
@@ -39,6 +41,83 @@ describe("yardage book delete", () => {
       /const forgotten = forgetBook\(books, id\);[\s\S]*scoutEditId = null;[\s\S]*scoutRenameId = null;[\s\S]*scoutBookId = forgotten\.nextId;[\s\S]*startBookId = forgotten\.nextId;[\s\S]*active\.bookId = null;[\s\S]*paintMapOverlays\(\)/,
     );
     assert.match(readFileSync("src/styles.css", "utf8"), /\.book-actions \.book-delete/);
+  });
+});
+
+describe("V1.8.3 release-gate fixes", () => {
+  const app = readFileSync("src/app.ts", "utf8");
+  const css = readFileSync("src/styles.css", "utf8");
+  const keyboard = readFileSync("src/keyboard.ts", "utf8");
+
+  it("F1 opens Green View from Set Pin without moving the pin to GPS", () => {
+    const handler = app.match(/\.round-menu \[data-act=set-pin\][\s\S]*?\n  \}\);/);
+    assert.ok(handler);
+    assert.match(handler[0], /openGreenView\(\)/);
+    assert.doesNotMatch(handler[0], /lockPinAtGps/);
+  });
+
+  it("F2 expands the scout sheet for an edited pin and resets it when leaving", () => {
+    assert.match(app, /scoutMenu != null \|\| scoutEditId != null/);
+    const select = app.match(/function selectScoutPin\(id: string\): void \{[\s\S]*?\n\}/);
+    assert.ok(select);
+    assert.match(select[0], /scoutSheet = "up"/);
+    assert.match(select[0], /applyScoutSheet\(\)/);
+    const open = app.match(/function openScout\(\): void \{[\s\S]*?\n\}/);
+    assert.ok(open);
+    assert.match(open[0], /scoutSheet = "auto"/);
+    const exit = app.match(/\[data-act=exit-scout\][\s\S]*?\n  \}\);/);
+    assert.ok(exit);
+    assert.match(exit[0], /scoutSheet = "auto"/);
+  });
+
+  it("F3 sizes the scout sheet from one visible height", () => {
+    assert.equal(keyboardVisibleHeight(500, 800, 300), 500);
+    assert.equal(keyboardVisibleHeight(800, 800, 340), 460);
+    assert.equal(keyboardVisibleHeight(800, 800, 700), 120);
+    assert.match(keyboard, /keyboardVisibleHeight\(vv\.height, window\.innerHeight, inset\)/);
+    assert.match(keyboard, /--vvh", `\$\{Math\.round\(visibleHeight\)\}px`/);
+    assert.match(css, /html\.kb-open \.scout-work \{\s*max-height: calc\(var\(--vvh\) - 8px\);/);
+    assert.doesNotMatch(css, /html\.kb-open \.scout-work \{\s*max-height: calc\(var\(--vvh\) - var\(--kb-inset\)/);
+  });
+
+  it("F4 returns the scout sheet to auto when the keyboard dismisses", () => {
+    const focusout = app.match(/addEventListener\("focusout", \(\) => \{[\s\S]*?\n  \}\);/);
+    assert.ok(focusout);
+    assert.match(focusout[0], /scoutSheet = "auto"/);
+    assert.doesNotMatch(focusout[0], /scoutSheet = "down"/);
+  });
+
+  it("F5 drops scout drag listeners on pointercancel", () => {
+    const drag = app.match(/function bindScoutDrag\(\): void \{[\s\S]*?\n\}/);
+    assert.ok(drag);
+    assert.match(drag[0], /addEventListener\("pointercancel", up\)/);
+    assert.match(drag[0], /removeEventListener\("pointercancel", up\)/);
+    assert.match(drag[0], /if \(event\.pointerId !== pointerId\) return;/);
+  });
+
+  it("B1 asks for a book when none is selected", () => {
+    const save = app.match(/function saveScoutPinAtTarget\(\): void \{[\s\S]*?\n\}/);
+    assert.ok(save);
+    assert.match(save[0], /if \(!book\) \{\s*toast\("Create or load a yardage book first"\);/);
+    assert.match(save[0], /if \(book\.shared\) \{\s*toast\("Duplicate this shared book to edit"\);/);
+  });
+
+  it("B3 releases sheet drag listeners when a scroll aborts the gesture", () => {
+    const abort = app.match(/fromBody && body\.scrollTop > 0\) \{[\s\S]*?return;/);
+    assert.ok(abort);
+    assert.match(abort[0], /removeEventListener\("pointermove", onMove\)/);
+    assert.match(abort[0], /removeEventListener\("pointerup", onUp\)/);
+    assert.match(abort[0], /removeEventListener\("pointercancel", onUp\)/);
+  });
+
+  it("B5 formats the aim card with the round's distance units", () => {
+    assert.equal(formatYards(150.4, "yards"), 150);
+    assert.equal(formatYards(109.36133, "meters"), 100);
+    assert.match(app, /paintAimCard\(host, aimPointLive, yardsBetween\(aimPointLive, aimPin\), yardsBetween\(aimFrom, aimPointLive\)\)/);
+    const card = app.match(/function paintAimCard\([\s\S]*?\n\}/);
+    assert.ok(card);
+    assert.match(card[0], /formatYards\(toGreen, settings\.units\)/);
+    assert.match(card[0], /formatYards\(toTarget, settings\.units\)/);
   });
 });
 

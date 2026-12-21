@@ -721,7 +721,7 @@ export async function boot(): Promise<void> {
       const activeNode = document.activeElement;
       if (activeNode instanceof HTMLElement && activeNode.closest(".scout-work")) return;
       if (screen !== "scout") return;
-      scoutSheet = "down";
+      scoutSheet = "auto";
       applyScoutSheet();
     }, 80);
   });
@@ -2757,6 +2757,9 @@ function bindSheetDrag(
     const dy = e.clientY - startY;
     if (!dragging) {
       if (fromBody && body.scrollTop > 0) {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         pointerId = null;
         return;
       }
@@ -5870,7 +5873,6 @@ function bindRoundMenu(): void {
   app().querySelector(".round-menu [data-act=set-pin]")?.addEventListener("click", () => {
     roundMenu = false;
     openGreenView();
-    if (liveGpsActive()) lockPinAtGps();
   });
   app().querySelector(".round-menu [data-act=toggle-caddie]")?.addEventListener("click", () => switchHud());
   app().querySelector(".round-menu [data-act=finish-round]")?.addEventListener("click", () => askFinishRound());
@@ -5958,7 +5960,7 @@ function paintMapOverlays(): void {
   const aimFrom = screen === "scout" ? origin : player;
   const aimPin = screen === "scout" ? scoutHoleData().pin : screen === "hole" ? currentPin() : null;
   if (aimPointLive && aimFrom && aimPin) {
-    paintAimCard(host, aimPointLive, Math.round(yardsBetween(aimPointLive, aimPin)), Math.round(yardsBetween(aimFrom, aimPointLive)));
+    paintAimCard(host, aimPointLive, yardsBetween(aimPointLive, aimPin), yardsBetween(aimFrom, aimPointLive));
   } else {
     host.querySelector(".aim-card")?.remove();
   }
@@ -5995,7 +5997,9 @@ function paintAimCard(host: HTMLElement, aim: LatLng, toGreen: number, toTarget:
   }
   card.style.left = `${Math.round(left)}px`;
   card.style.top = `${Math.round(top)}px`;
-  const html = `<span>TARGET → GREEN</span><strong>${toGreen}</strong><i></i><span>BALL → TARGET</span><strong>${toTarget}</strong>`;
+  const greenLabel = formatYards(toGreen, settings.units);
+  const targetLabel = formatYards(toTarget, settings.units);
+  const html = `<span>TARGET → GREEN</span><strong>${greenLabel}</strong><i></i><span>BALL → TARGET</span><strong>${targetLabel}</strong>`;
   if (card.innerHTML !== html) card.innerHTML = html;
 }
 
@@ -6047,6 +6051,8 @@ function selectScoutPin(id: string): void {
   scoutEditId = id;
   scoutTool = "pin";
   scoutMenu = null;
+  scoutSheet = "up";
+  applyScoutSheet();
   refreshScoutWork();
   paintMapOverlays();
 }
@@ -6316,6 +6322,7 @@ function openScout(): void {
   scoutEditId = null;
   scoutMenu = null;
   scoutRenameId = null;
+  scoutSheet = "auto";
   screen = "scout";
   stopGps();
   render();
@@ -6339,7 +6346,7 @@ function scoutIsExpanded(): boolean {
   if (document.documentElement.classList.contains("kb-open")) return true;
   if (scoutSheet === "up") return true;
   if (scoutSheet === "down") return false;
-  return scoutTool === "plan" || scoutTool === "books" || scoutMenu != null;
+  return scoutTool === "plan" || scoutTool === "books" || scoutMenu != null || scoutEditId != null;
 }
 
 function scoutFrameBottom(): number {
@@ -6568,7 +6575,11 @@ function saveScoutPinAtTarget(): void {
   const at = map?.getTarget() ?? scoutTarget;
   const noteInput = app().querySelector<HTMLInputElement>("[data-scout-note]");
   if (noteInput) scoutNote = noteInput.value;
-  if (!book || book.shared) {
+  if (!book) {
+    toast("Create or load a yardage book first");
+    return;
+  }
+  if (book.shared) {
     toast("Duplicate this shared book to edit");
     return;
   }
@@ -6585,6 +6596,7 @@ function saveScoutPinAtTarget(): void {
 function bindScout(): void {
   app().querySelector("[data-act=exit-scout]")?.addEventListener("click", () => {
     scoutRenameId = null;
+    scoutSheet = "auto";
     screen = "setup";
     render();
   });
@@ -6598,6 +6610,11 @@ function bindScoutDrag(): void {
   if (!grab) return;
   let startY = 0;
   let pointerId = -1;
+  const release = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+  };
   const move = (event: PointerEvent) => {
     if (event.pointerId !== pointerId) return;
     const dy = event.clientY - startY;
@@ -6605,14 +6622,13 @@ function bindScoutDrag(): void {
     else if (dy > 24) scoutSheet = "down";
     else return;
     pointerId = -1;
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
+    release();
     applyScoutSheet();
   };
-  const up = () => {
+  const up = (event: PointerEvent) => {
+    if (event.pointerId !== pointerId) return;
     pointerId = -1;
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
+    release();
   };
   grab.addEventListener("pointerdown", (event) => {
     if (event.button != null && event.button !== 0) return;
@@ -6620,6 +6636,7 @@ function bindScoutDrag(): void {
     startY = event.clientY;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   });
 }
 
