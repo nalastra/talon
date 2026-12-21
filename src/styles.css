@@ -1084,6 +1084,10 @@ body:has(.club-strip.open) .toast {
   .setup-screen .course-card:first-child .course-sub {
     max-width: calc(100% - 104px);
   }
+  .setup-screen .course-list { margin-top: 56px; }
+  .drill-hero { margin-right: 96px; }
+  .drill-head { position: relative; z-index: 4; }
+  .drill-done { position: relative; z-index: 5; pointer-events: auto; }
 }
 
 /* Unfolded Duo / book foldables */
@@ -1204,9 +1208,9 @@ body:has(.club-strip.open) .toast {
 }
 .tracer-top {
   position: absolute;
-  top: calc(8px + var(--sat-top));
+  top: max(6px, var(--sat-top));
   left: calc(8px + var(--edge-left));
-  right: calc(8px + var(--sat-right));
+  right: calc(8px + var(--edge-right));
   z-index: 4;
   display: flex;
   align-items: center;
@@ -1734,6 +1738,10 @@ body:has(.club-strip.open) .toast {
   justify-content: center;
 }
 .club-strip .tap-map span { display: block; }
+.club-strip .tap-map.on {
+  background: #2DD4BF;
+  color: #06221f;
+}
 .club-strip-rule {
   flex: 0 0 1px;
   width: 1px;
@@ -2049,6 +2057,18 @@ body:has(.club-strip.open) .toast {
   background: rgba(13, 19, 26, 0.94);
 }
 .green-dock .done-pill { justify-self: stretch; }
+.green-dock:has([data-act=delete-putt]) .done-pill { grid-column: 1 / -1; }
+.green-dock:has([data-act=putt-at-gps]) { grid-template-columns: 1fr 1fr 1fr 1fr; }
+.green-dock:has([data-act=putt-at-gps]):has([data-act=delete-putt]) { grid-template-columns: 1fr 1fr 1fr; }
+.green-dock:has([data-act=putt-at-gps]):has([data-act=delete-putt]) .done-pill { grid-column: auto; }
+.green-dock [data-act=putt-at-gps] {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1.5px solid #2DD4BF;
+  background: #10242A;
+  color: #2DD4BF;
+  font-weight: 800;
+}
 
 .scorecard-screen {
   height: 100%;
@@ -3300,18 +3320,24 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .drill-sheet.closing { transform: translateY(110%); }
 .drill-drag { flex: 0 0 auto; touch-action: none; padding: 0 14px; }
 .drill-head {
+  position: relative;
+  z-index: 4;
   min-height: 52px;
   display: grid;
   grid-template-columns: auto 1fr 84px;
   align-items: center;
   gap: 8px;
-  padding-bottom: 8px;
+  padding: max(8px, var(--sat-top)) 14px 8px;
+  pointer-events: auto;
 }
 .drill-done {
+  position: relative;
+  z-index: 5;
   min-height: 44px;
-  height: 36px;
-  min-width: 44px;
-  padding: 0 12px;
+  height: 44px;
+  min-width: 72px;
+  padding: 0 14px;
+  pointer-events: auto;
   border-radius: 99px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: #1C2836;
@@ -3676,13 +3702,17 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .shot-actions .to-summary { border: 0; background: transparent; color: #D8E2EC; }
 @media (min-width: 700px) {
   .drill-sheet {
-    left: 50%;
-    right: auto;
-    width: min(560px, calc(100% - 32px));
-    transform: translateX(-50%) translateY(var(--sheet-y));
-    border-radius: 22px 22px 0 0;
+    left: 0;
+    right: 0;
+    width: auto;
+    top: 0;
+    transform: translateY(var(--sheet-y));
+    border-radius: 0;
   }
-  .drill-sheet.closing { transform: translateX(-50%) translateY(110%); }
+  .drill-sheet.closing { transform: translateY(110%); }
+  .drill-head {
+    padding-top: max(10px, var(--sat-top));
+  }
 }
 
 /* ---------- V1.7.3 rounds tools, edit picker, dispersion graphics ---------- */
@@ -3843,3 +3873,166 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .hole-shell.view-only .set-pin-pill,
 .hole-shell.view-only .companion [data-act=shots],
 .hole-shell.view-only .companion [data-act=finish] { display: none; }
+
+/* ---------- V1.7.5 field polish ---------- */
+.hole-score-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 6;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(13, 19, 26, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f5f8fb;
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.lie-pills {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(68px + var(--sat-bottom));
+  z-index: 9;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(17, 24, 34, 0.94);
+  border: 1px solid var(--hairline);
+  pointer-events: auto;
+}
+.lie-pill {
+  flex: 1 0 auto;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: #1c2735;
+  color: #d8e2ec;
+  font-size: 11px;
+  font-weight: 800;
+}
+.lie-pill.on {
+  background: #2dd4bf;
+  color: #06201c;
+  border-color: #2dd4bf;
+}
+.shot-club-sheet { bottom: calc(112px + var(--sat-bottom)); }
+.putt-quick {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(128px + var(--sat-bottom));
+  z-index: 5;
+  padding: 6px 8px 8px;
+  border-radius: 14px;
+  background: rgba(17, 24, 34, 0.96);
+  border: 1px solid var(--hairline);
+  pointer-events: auto;
+}
+.putt-quick-read {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.putt-quick-row {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+.putt-quick-row button {
+  flex: 1 0 auto;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: #1c2735;
+  font-size: 12px;
+  font-weight: 800;
+}
+.plot-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.plot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: #0d131a;
+  padding:
+    calc(12px + var(--sat-top))
+    12px
+    calc(16px + var(--sat-bottom));
+}
+.plot-close {
+  align-self: flex-start;
+  min-height: 44px;
+  min-width: 88px;
+  margin-top: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: #1c2836;
+  font-weight: 800;
+}
+.plot-overlay h2 {
+  margin: 8px 0 4px;
+  font-size: 20px;
+}
+.plot-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.plot-stage svg {
+  width: min(100%, 560px);
+  height: auto;
+  max-height: 100%;
+}
+.plot-detail {
+  min-height: 44px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #151e28;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.lag-plot { width: 100%; height: auto; display: block; }
+.highlight-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 6px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: #151e28;
+  text-align: left;
+}
+.highlight-badge {
+  color: #f5b73b;
+  font-size: 11px;
+  font-weight: 800;
+}
+.highlight-row span:last-child { color: #8fa3b8; font-size: 12px; font-weight: 700; }
+.highlight-reel .sotd-replay { margin-top: 10px; }
+
+@media (orientation: portrait) and (min-aspect-ratio: 3/5) and (max-width: 560px) {
+  .plot-close { margin-top: 8px; }
+  .drill-hero.four { margin-right: 0; }
+}

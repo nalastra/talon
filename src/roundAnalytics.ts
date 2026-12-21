@@ -6,6 +6,7 @@ import {
   toLocalYards,
   yardsBetween,
 } from "./geo";
+import { fairwayEdgeMiss, missOffLabel } from "./fairwayMiss";
 import { strokesGainedRound, type RoundSg, type ShotSg } from "./sg";
 import type { CourseData, HoleData, HoleScore, LatLng, Round, SgBenchmark, Shot } from "./types";
 
@@ -152,6 +153,7 @@ export interface TeeLogRow {
   lie: Shot["lie"];
   result: string;
   tone: "hit" | "left" | "right";
+  yardsOff: number;
 }
 
 export interface ClubTeeRow {
@@ -166,7 +168,11 @@ export interface ClubTeeRow {
 export interface FwyDot {
   yards: number;
   lateralYards: number;
+  yardsOff: number;
   side: MissSide;
+  hole: number;
+  club: string;
+  shotId: string;
 }
 
 export interface FwyAnalytics {
@@ -194,6 +200,9 @@ export interface GirDot {
   hit: boolean;
   proxFt: number;
   miss: GreenMiss | null;
+  hole: number;
+  club: string;
+  yards: number;
 }
 
 export interface ApproachLogRow {
@@ -247,6 +256,17 @@ export interface PuttLogRow {
   sgValue: number;
 }
 
+export interface LagLeaveDot {
+  hole: number;
+  club: string;
+  feet: number;
+  leaveFt: number;
+  x: number;
+  y: number;
+  made: boolean;
+  putts: number;
+}
+
 export interface PuttAnalytics {
   total: number;
   perHole: string;
@@ -262,6 +282,7 @@ export interface PuttAnalytics {
   three: number;
   buckets: PuttBucket[];
   log: PuttLogRow[];
+  lagLeaves: LagLeaveDot[];
 }
 
 export interface DriveRow {
@@ -346,6 +367,8 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     const side = teeMissSide(h, hole, course);
     const lie = landingLie(h, hole, course);
     const yards = driveYards(h) ?? shot.distanceYards;
+    const land = landingPoint(h);
+    const edge = land ? fairwayEdgeMiss(hole, land, side === "fairway") : { yardsOff: 0, inside: side === "fairway", side };
     return {
       hole: h.number,
       shotId: shot.id,
@@ -353,8 +376,9 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
       yards,
       side,
       lie,
-      result: teeResult(side, lie),
+      result: missOffLabel(side, edge.yardsOff, teeResult(side, lie)),
       tone: resultTone(side),
+      yardsOff: edge.yardsOff,
     };
   });
   const hits = teeRows.filter((r) => r.side === "fairway").length;
@@ -409,12 +433,18 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
       const fx = axis.e / len;
       const fy = axis.n / len;
       const rel = toLocalYards(origin, land);
-      const cross = fx * rel.n - fy * rel.e;
       const yards = driveYards(h) ?? Math.max(0, rel.e * fx + rel.n * fy);
+      const side = teeMissSide(h, hole, course);
+      const edge = fairwayEdgeMiss(hole, land, side === "fairway");
+      const signed = side === "left" ? -edge.yardsOff : side === "right" ? edge.yardsOff : 0;
       return [{
         yards: Math.max(0, yards),
-        lateralYards: -cross,
-        side: teeMissSide(h, hole, course),
+        lateralYards: signed,
+        yardsOff: edge.yardsOff,
+        side,
+        hole: h.number,
+        club: first.club,
+        shotId: first.id,
       }];
     }),
     maxYards: Math.max(200, ...driveHoles.map((h) => driveYards(h) ?? 0)),
@@ -443,12 +473,16 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     const fwd = rel.e * fx + rel.n * fy;
     const cross = fx * rel.n - fy * rel.e;
     const miss = hit ? null : greenMissDir(holeOf(h.number), h.pin, land, origin);
+    const approach = approachShot(h);
     dots.push({
       x: -cross,
       y: fwd,
       hit,
       proxFt: feetFromPin(land, h.pin),
       miss,
+      hole: h.number,
+      club: approach?.club ?? "",
+      yards: approach?.distanceYards ?? 0,
     });
     if (miss) missCounts[miss] += 1;
   }
@@ -543,6 +577,7 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
   let longestHole = 0;
   const firstPutts: number[] = [];
   const attempts: { feet: number; made: boolean; nextFt: number | null }[] = [];
+  const lagLeaves: LagLeaveDot[] = [];
   const puttLog: PuttLogRow[] = [];
   for (const h of played) {
     const puttShots = h.shots.filter((s) => s.putt);
@@ -556,6 +591,36 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
       const next = puttShots[i + 1];
       const nextFt = next ? (next.proximityFt ?? feetFromPin(next.start, h.pin)) : made ? 0 : null;
       attempts.push({ feet, made, nextFt });
+      if (made) {
+        lagLeaves.push({
+          hole: h.number,
+          club: shot.club || "Pt",
+          feet,
+          leaveFt: 0,
+          x: 0,
+          y: 0,
+          made: true,
+          putts: h.putts,
+        });
+      } else if (next) {
+        const axis = toLocalYards(shot.start, h.pin);
+        const len = Math.hypot(axis.e, axis.n) || 1;
+        const fx = axis.e / len;
+        const fy = axis.n / len;
+        const rel = toLocalYards(h.pin, next.start);
+        const fwd = rel.e * fx + rel.n * fy;
+        const cross = fx * rel.n - fy * rel.e;
+        lagLeaves.push({
+          hole: h.number,
+          club: shot.club || "Pt",
+          feet,
+          leaveFt: nextFt ?? feetFromPin(next.start, h.pin),
+          x: -cross * 3,
+          y: fwd * 3,
+          made: false,
+          putts: h.putts,
+        });
+      }
       if (made) {
         madeFeet.push(feet);
         if (feet > longestMade) {
@@ -608,6 +673,7 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     three: played.filter((h) => h.putts >= 3).length,
     buckets: puttBuckets,
     log: puttLog,
+    lagLeaves,
   };
 
   const driveRowsRaw = teeRows.map((row) => {

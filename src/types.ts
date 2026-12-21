@@ -122,6 +122,8 @@ export interface Shot {
   penalty?: number;
   /** Original GPS lock, used by Reset to GPS on the edit screen. */
   origin?: LatLng;
+  /** When true, shot editing keeps the golfer's chosen lie instead of re-detecting it. */
+  lieLocked?: boolean;
 }
 
 export interface HoleScore {

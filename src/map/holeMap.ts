@@ -1,5 +1,6 @@
 import {
   clipRayToRect,
+  destination,
   detectLie,
   fairwayApproachBearing,
   fairwayApproachPoint,
@@ -123,6 +124,7 @@ export class HoleMap {
   private placeMode = false;
   private placeFocus = false;
   private shotAdjust = false;
+  private puttAdjust = false;
   private adjustInset = 0;
   private placeHold = false;
   private placeHoldTimer = 0;
@@ -294,7 +296,7 @@ export class HoleMap {
     if (args.frameMode !== undefined) this.frameMode = args.frameMode;
     if (!this.placeHold) this.clearPlaceHoldTimer();
     const tracerZoom = this.tracer?.greenZoom ?? 0;
-    const shouldFit = !this.placeFocus && !this.shotAdjust && tracerZoom <= 0 && (args.fit || holeChanged || frameChanged || modeChanged || !this.fitted);
+    const shouldFit = !this.placeFocus && !this.shotAdjust && !this.puttAdjust && tracerZoom <= 0 && (args.fit || holeChanged || frameChanged || modeChanged || !this.fitted);
     if (shouldFit) {
       this.rotation = this.holeRotation(args.hole);
       if (this.frameMode === "approach" && this.player && this.pin && this.view === "hole") {
@@ -360,7 +362,7 @@ export class HoleMap {
   }
 
   private focusScreen(): { x: number; y: number } {
-    if (!this.shotAdjust) return { x: this.width / 2, y: this.height / 2 };
+    if (!this.shotAdjust && !this.puttAdjust) return { x: this.width / 2, y: this.height / 2 };
     return { x: this.width / 2, y: Math.max(24, (this.height - this.adjustInset) / 2) };
   }
 
@@ -410,6 +412,34 @@ export class HoleMap {
     this.shotAdjust = false;
     this.adjustInset = 0;
     this.viewShiftY = 0;
+  }
+
+  isPuttAdjusting(): boolean {
+    return this.puttAdjust;
+  }
+
+  endPuttAdjust(): void {
+    this.puttAdjust = false;
+    if (!this.shotAdjust) {
+      this.adjustInset = 0;
+      this.viewShiftY = 0;
+    }
+  }
+
+  beginPuttAdjust(point: LatLng, inset: number): void {
+    this.puttAdjust = true;
+    this.adjustInset = Math.max(0, inset);
+    this.center = { ...point };
+    this.viewShiftY = -this.adjustInset / 2;
+    this.scale = this.clampScale(Math.max(this.scale, 14));
+    this.requestDraw();
+  }
+
+  anchorPuttAdjust(point: LatLng): void {
+    if (!this.puttAdjust) return;
+    this.center = { ...point };
+    this.viewShiftY = -this.adjustInset / 2;
+    this.requestDraw();
   }
 
   beginShotAdjust(point: LatLng, inset: number, animate = true): void {
@@ -512,8 +542,8 @@ export class HoleMap {
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = "high";
-    if (this.hole && sizeChanged && !this.placeFocus && !this.shotAdjust) this.fitView();
-    if (this.shotAdjust && sizeChanged) this.viewShiftY = -this.adjustInset / 2;
+    if (this.hole && sizeChanged && !this.placeFocus && !this.shotAdjust && !this.puttAdjust) this.fitView();
+    if ((this.shotAdjust || this.puttAdjust) && sizeChanged) this.viewShiftY = -this.adjustInset / 2;
     if (this.tracer) {
       // Size changes refit the hole first. Save that framing, then restore the in-flight green zoom.
       if (sizeChanged || (this.tracer.greenZoom ?? 0) <= 0) this.rememberTracerHoleCam();
@@ -685,7 +715,8 @@ export class HoleMap {
 
   private clampScale(next: number): number {
     const min = this.view === "green" ? this.greenMinScale : 0.12;
-    return clamp(next, min, 8);
+    const max = this.view === "green" ? 28 : 8;
+    return clamp(next, min, max);
   }
 
   private rememberTracerHoleCam(): void {
@@ -809,10 +840,10 @@ export class HoleMap {
 
   private greenFitsViewport(): boolean {
     if (!this.hole) return false;
-    const pts = [...this.hole.greenPolygon, this.pin ?? this.hole.pin];
+    const pts = [...this.hole.greenPolygon, this.pin ?? this.hole.pin, ...this.puttMarks];
     return pts.every((p) => {
       const s = this.toScreen(p);
-      return s.x > 8 && s.x < this.width - 8 && s.y > this.frameTop && s.y < this.height - this.frameBottom;
+      return s.x > 18 && s.x < this.width - 18 && s.y > this.frameTop + 16 && s.y < this.height - this.frameBottom - 16;
     });
   }
 
@@ -1007,7 +1038,7 @@ export class HoleMap {
     this.sightlineHold = false;
     const pt = this.localClient(clientX, clientY);
     this.lastPtr = pt;
-    if (this.placeFocus || this.shotAdjust) {
+    if (this.placeFocus || this.shotAdjust || this.puttAdjust) {
       cancelAnimationFrame(this.placeAnim);
       this.placeAnim = 0;
       this.dragging = "pan";
@@ -1133,7 +1164,8 @@ export class HoleMap {
           this.pinchDist = d;
           this.requestDraw();
           if (this.shotAdjust) this.applyAdjustShot();
-          if (this.placeFocus || this.shotAdjust) this.onChange?.();
+          if (this.puttAdjust) this.applyAdjustPutt();
+          if (this.placeFocus || this.shotAdjust || this.puttAdjust) this.onChange?.();
         }
       }
       return;
@@ -1162,7 +1194,8 @@ export class HoleMap {
       this.lastPtr = pt;
       this.requestDraw();
       if (this.shotAdjust) this.applyAdjustShot();
-      if (this.view === "edit" || this.placeFocus || this.shotAdjust) this.onChange?.();
+      if (this.puttAdjust) this.applyAdjustPutt();
+      if (this.view === "edit" || this.placeFocus || this.shotAdjust || this.puttAdjust) this.onChange?.();
     } else if (this.dragging === "target") {
       const next = this.sightlineHold
         ? this.fromScreen(pt.x + this.dragOffset.x, pt.y + this.dragOffset.y)
@@ -1232,6 +1265,10 @@ export class HoleMap {
         const shot = this.holeShots.find((s) => s.id === this.selectedShotId);
         if (shot) this.onShotMoved?.(shot.id, shot.start);
       }
+      if (this.puttAdjust) {
+        this.applyAdjustPutt();
+        this.onChange?.();
+      }
       this.clearGesture();
       this.pinchDist = 0;
       if (this.pointers.size === 0) {
@@ -1258,6 +1295,12 @@ export class HoleMap {
       this.applyAdjustShot();
       const shot = this.holeShots.find((s) => s.id === this.selectedShotId);
       if (shot) this.onShotMoved?.(shot.id, shot.start);
+    } else if (this.puttAdjust && this.moved) {
+      this.applyAdjustPutt();
+      this.onChange?.();
+    } else if (tap && this.puttAdjust) {
+      const idx = this.hitPutt(pt);
+      if (idx >= 0 && idx !== this.selectedPutt) this.onPuttTap?.(idx);
     } else if (tap && this.hole && this.pin) {
       const world = this.fromScreen(pt.x, pt.y);
       if (this.view === "green") {
@@ -1341,7 +1384,8 @@ export class HoleMap {
     const factor = e.deltaY > 0 ? 0.92 : 1.08;
     this.scale = this.clampScale(this.scale * factor);
     if (this.shotAdjust) this.applyAdjustShot();
-    if (this.placeFocus || this.shotAdjust) this.onChange?.();
+    if (this.puttAdjust) this.applyAdjustPutt();
+    if (this.placeFocus || this.shotAdjust || this.puttAdjust) this.onChange?.();
     if (this.shotAdjust) {
       const shot = this.holeShots.find((s) => s.id === this.selectedShotId);
       if (shot) this.onShotMoved?.(shot.id, shot.start);
@@ -1514,9 +1558,10 @@ export class HoleMap {
     else if (this.view === "edit") this.drawCrosshair();
     else if (this.view === "green") this.drawGreenOverlay();
     else this.drawPlayOverlay();
-    if (this.placeFocus || this.shotAdjust) this.drawCrosshair();
+    if (this.placeFocus || this.shotAdjust || this.puttAdjust) this.drawCrosshair();
     this.canvas.dataset.placeFocus = this.placeFocus ? "1" : "0";
     this.canvas.dataset.shotAdjust = this.shotAdjust ? "1" : "0";
+    this.canvas.dataset.puttAdjust = this.puttAdjust ? "1" : "0";
     const focus = this.focusScreen();
     this.canvas.dataset.crosshair = `${Math.round(focus.x)},${Math.round(focus.y)}`;
     if (this.sightlineHold || this.tracerFadePending() || this.tileFadePending) this.requestDraw();
@@ -1952,6 +1997,7 @@ export class HoleMap {
       this.markAim(this.approachTarget);
     }
     this.markPin(this.pin);
+    if (this.puttAdjust) this.drawPuttRings();
     const front = this.toScreen(this.hole.greenFront);
     const back = this.toScreen(this.hole.greenBack);
     const approach = this.toScreen(fairwayApproachPoint(this.hole));
@@ -1975,7 +2021,7 @@ export class HoleMap {
       this.drawPuttLine(from, to, i === marks.length - 1);
       const feet = this.puttFeet(from);
       this.drawFeetPill(from, feet, i === marks.length - 1 && feet <= 4, (this.dragging === "putt" && this.dragPutt === i) || this.selectedPutt === i);
-      this.drawPuttDot(from, this.selectedPutt === i);
+      this.drawPuttDot(from, this.selectedPutt === i, i);
       const dot = this.toScreen(from);
       puttPts.push(`${Math.round(dot.x)},${Math.round(dot.y)}`);
       const pill = this.puttPillRect(i);
@@ -1999,7 +2045,7 @@ export class HoleMap {
     ctx.stroke();
   }
 
-  private drawPuttDot(p: LatLng, selected = false): void {
+  private drawPuttDot(p: LatLng, selected = false, index = 0): void {
     const s = this.toScreen(p);
     const ctx = this.ctx;
     ctx.beginPath();
@@ -2011,6 +2057,38 @@ export class HoleMap {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
+    ctx.font = "800 10px -apple-system, sans-serif";
+    ctx.fillStyle = "#F5F8FB";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.textAlign = "right";
+    ctx.fillText(`P${index + 1}`, s.x - 8, s.y + 4);
+  }
+
+  private drawPuttRings(): void {
+    if (!this.pin) return;
+    const pin = this.toScreen(this.pin);
+    const ctx = this.ctx;
+    for (const feet of [3, 6, 10]) {
+      const edge = this.toScreen(destination(this.pin, 90, feet / 3));
+      const radius = Math.hypot(edge.x - pin.x, edge.y - pin.y);
+      if (radius < 6) continue;
+      ctx.beginPath();
+      ctx.arc(pin.x, pin.y, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(245,248,251,0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = "rgba(245,248,251,0.7)";
+      ctx.font = "700 10px -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`${feet} ft`, pin.x + radius + 3, pin.y - 2);
+    }
+  }
+
+  private applyAdjustPutt(): void {
+    if (!this.puttAdjust || this.selectedPutt < 0 || !this.puttMarks[this.selectedPutt]) return;
+    this.puttMarks[this.selectedPutt] = this.clampPutt(this.getCenter());
   }
 
   private drawFeetPill(p: LatLng, feet: number, close: boolean, dragging = false): void {
@@ -2062,10 +2140,6 @@ export class HoleMap {
     ctx.moveTo(x + 24, y);
     ctx.lineTo(x + 34, y);
     ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
-    ctx.fillStyle = "#2DD4BF";
-    ctx.fill();
   }
 
   private drawShotArcs(): void {
