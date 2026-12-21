@@ -793,6 +793,7 @@ function startGps(): void {
       lastFixAt = gps.at;
       gpsError = "";
       gpsStale = false;
+      if (liveFixUsable()) greenGpsNote = "";
       if (liveGpsActive() && (screen === "hole" || screen === "green")) {
         player = { lat: gps.lat, lng: gps.lng };
         if (screen === "green") {
