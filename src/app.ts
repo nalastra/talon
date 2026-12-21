@@ -37,6 +37,9 @@ import {
   yardsBetween,
 } from "./geo";
 import { HoleMap, type TracerShot, type TracerState } from "./map/holeMap";
+import { keyboardOpen } from "./keyboard";
+import { dropPinAtTarget, pinLabelShifts, scoutPinYards, seedScoutTarget } from "./scoutMode";
+import { insertSwingBeforePutts } from "./shotOrder";
 import {
   formatMb,
   getCacheStatus,
@@ -239,17 +242,19 @@ let roundMenu = false;
 let scoutHole = 1;
 let scoutBookId: string | null = null;
 let scoutTool: "pin" | "plan" | "books" | "menu" = "pin";
-let scoutKind: PinKind | null = null;
+let scoutKind: PinKind = "carry";
 let scoutNote = "";
-let scoutPending: LatLng | null = null;
+let scoutTarget: LatLng | null = null;
+let scoutTargetHole = 0;
 let scoutEditId: string | null = null;
 let scoutMenu: "root" | "holes" | "sheet" | null = null;
+let scoutRenameId: string | null = null;
+let scoutNewName = "";
 let profileEditId: string | null = null;
 let startProfileId: string | null = null;
 let startBookId: string | null = null;
 let startCaddie = false;
 let startTournament = false;
-let crosshairAt: { x: number; y: number } | null = null;
 let holdTimer = 0;
 let holdStart = 0;
 
@@ -574,6 +579,9 @@ function bagClubs() {
 }
 
 function viewportHeight(): number {
+  if (keyboardOpen()) {
+    return Math.max(window.innerHeight, document.documentElement.clientHeight, 1);
+  }
   const visual = window.visualViewport;
   const visualBottom = visual ? visual.height + visual.offsetTop : 0;
   return Math.max(window.innerHeight, document.documentElement.clientHeight, visualBottom, 1);
@@ -1706,6 +1714,12 @@ function finishRound(): void {
   roundEdit = false;
   roundView = false;
   holeEdit = false;
+  roundMenu = false;
+  shotSheet = false;
+  shotWaitMap = false;
+  planOpen = false;
+  caddiePinSet = false;
+  undoShot = null;
   stopGps();
   saveActiveRound(null);
   prefs.screen = "playback";
@@ -2118,7 +2132,7 @@ function refreshDock(): void {
   refreshAttrib();
   refreshLastShot();
   const cta = document.querySelector(".shot-cta");
-  if (cta) cta.textContent = holeEdit ? "+ Add Shot" : "+ SHOT";
+  if (cta) cta.textContent = holeEdit ? "+ Add Shot" : caddieOn() ? "+ Shot" : "+ SHOT";
 }
 
 function shotChipLabel(count: number): string {
@@ -2930,7 +2944,7 @@ function logShotAt(club: string, start: LatLng): void {
     startToPin: yardsBetween(start, currentPin()),
     penalty: 0,
   };
-  hs.shots.push(shot);
+  insertSwingBeforePutts(hs.shots, shot);
   renumberHole(hs);
   clubPicker = false;
   shotSheet = false;
@@ -5789,41 +5803,76 @@ function pinOrigin(): LatLng {
   return player ?? teeSpot();
 }
 
+function pinYards(origin: LatLng, at: LatLng): number {
+  if (screen === "scout") return scoutPinYards(origin, at);
+  return Math.round(yardsBetween(origin, at));
+}
+
+function ensureOverlay(host: HTMLElement, selector: string, className: string): HTMLElement {
+  const existing = host.querySelector<HTMLElement>(selector);
+  if (existing) return existing;
+  const el = document.createElement("div");
+  el.className = className;
+  host.appendChild(el);
+  return el;
+}
+
 function paintMapOverlays(): void {
   const host = document.querySelector<HTMLElement>(".caddie-shell, .scout-screen, .map-pane");
   if (!host || !map) return;
-  host.querySelectorAll(".book-pin, .pin-pop, .target-chip, .crosshair").forEach((node) => node.remove());
+  host.querySelectorAll(".crosshair").forEach((node) => node.remove());
   const holeNo = screen === "scout" ? scoutHole : active?.currentHole ?? 1;
   const pins = holePins(holeNo);
   const origin = pinOrigin();
   const width = host.clientWidth || 500;
-  const sides = labelSides(pins.map((pin) => {
+  const projected = pins.map((pin) => {
     const pt = map!.project(pin.at);
     return { id: pin.id, x: pt.x, y: pt.y };
-  }), width);
-  if (target && screen === "hole") {
-    const aim = map.project(target);
+  });
+  const sides = labelSides(projected, width);
+  const aimPoint = screen === "scout" ? scoutTarget : target;
+  if (aimPoint) {
+    const aim = map.project(aimPoint);
     for (const pin of pins) {
       const pt = map.project(pin.at);
       if (Math.hypot(pt.x - aim.x, pt.y - aim.y) < 120) sides[pin.id] = aim.x >= pt.x ? "left" : "right";
     }
   }
+  const shifts = pinLabelShifts(projected.map((pin) => ({ ...pin, side: sides[pin.id] ?? "right" })));
+  const keep = new Set(pins.map((pin) => pin.id));
+  host.querySelectorAll<HTMLElement>(".book-pin").forEach((el) => {
+    if (!keep.has(el.dataset.pinId || "")) el.remove();
+  });
   for (const pin of pins) {
     const pt = map.project(pin.at);
-    const yards = Math.round(yardsBetween(origin, pin.at));
+    const yards = pinYards(origin, pin.at);
     const side = sides[pin.id] ?? "right";
-    const el = document.createElement("div");
-    el.className = `book-pin ${pin.kind}${side === "left" ? " flip" : ""}`;
+    const selected = screen === "scout" && scoutEditId === pin.id;
+    let el = host.querySelector<HTMLElement>(`.book-pin[data-pin-id="${CSS.escape(pin.id)}"]`);
+    if (!el) {
+      el = document.createElement("div");
+      el.dataset.pinId = pin.id;
+      el.innerHTML = `<button class="dot" data-pin="${esc(pin.id)}"></button>
+        <button class="chip" data-pin="${esc(pin.id)}"></button>`;
+      host.appendChild(el);
+      bindPinNode(el);
+    }
+    el.className = `book-pin ${pin.kind}${side === "left" ? " flip" : ""}${selected ? " on" : ""}`;
     el.style.left = `${pt.x}px`;
     el.style.top = `${pt.y}px`;
-    el.innerHTML = `<button class="dot" data-pin="${esc(pin.id)}" aria-label="${esc(pinChipLabel(pin.kind, yards, pin.note))}"></button>
-      <button class="chip" data-pin="${esc(pin.id)}">${esc(pinChipLabel(pin.kind, yards))}${pin.note.trim() ? `<i class="note-dot"></i>` : ""}</button>`;
-    host.appendChild(el);
+    el.style.setProperty("--chip-shift", `${shifts[pin.id] ?? 0}px`);
+    const label = pinChipLabel(pin.kind, yards);
+    const dot = el.querySelector<HTMLElement>(".dot");
+    const chip = el.querySelector<HTMLElement>(".chip");
+    if (dot) dot.setAttribute("aria-label", pinChipLabel(pin.kind, yards, pin.note));
+    if (chip) {
+      const html = `${esc(label)}${pin.note.trim() ? `<i class="note-dot"></i>` : ""}`;
+      if (chip.innerHTML !== html) chip.innerHTML = html;
+    }
   }
-  if (target && screen === "hole" && player) {
+  if (screen === "hole" && target && player) {
     const pt = map.project(target);
-    const chip = document.createElement("div");
-    chip.className = "target-chip";
+    const chip = ensureOverlay(host, ".target-chip", "target-chip");
     const crowded = pins.some((pin) => {
       const pinPt = map!.project(pin.at);
       return Math.hypot(pinPt.x - pt.x, pinPt.y - pt.y) < 130;
@@ -5836,50 +5885,67 @@ function paintMapOverlays(): void {
     const lateral = Math.round(Math.abs(lateralCrossMeters(player, currentPin(), target)) * 1.0936133);
     const side = lateralMissSide(player, currentPin(), target);
     chip.textContent = `${yards} yd · ${lateral} ${side}`;
-    host.appendChild(chip);
+  } else {
+    host.querySelector(".target-chip")?.remove();
   }
-  if (pinPopover) {
-    const pin = pins.find((item) => item.id === pinPopover);
-    if (pin) {
-      const pt = map.project(pin.at);
-      const pop = document.createElement("div");
-      pop.className = "pin-pop";
-      pop.style.left = `${Math.min(width - 180, Math.max(8, pt.x + 18))}px`;
-      pop.style.top = `${Math.max(8, pt.y - 78)}px`;
-      pop.innerHTML = `<strong>${esc(pinChipLabel(pin.kind, Math.round(yardsBetween(origin, pin.at))))}</strong><div>${esc(pin.note || "No note")}</div>`;
-      host.appendChild(pop);
-    }
+  if (screen === "scout" && scoutTarget) {
+    const tee = origin;
+    const pin = scoutHoleData().pin;
+    paintScoutLeg(host, "tee", tee, scoutTarget, `${Math.round(yardsBetween(tee, scoutTarget))} yd`);
+    paintScoutLeg(host, "green", scoutTarget, pin, `${Math.round(yardsBetween(scoutTarget, pin))} yd`);
+  } else {
+    host.querySelectorAll(".scout-leg").forEach((node) => node.remove());
   }
-  if (crosshairAt && screen === "scout") {
-    const cross = document.createElement("div");
-    cross.className = "crosshair";
-    cross.style.left = `${crosshairAt.x}px`;
-    cross.style.top = `${crosshairAt.y}px`;
-    host.appendChild(cross);
+  const popId = screen === "scout" ? scoutEditId : pinPopover;
+  const popPin = popId ? pins.find((item) => item.id === popId) : undefined;
+  if (popPin && (screen !== "scout" || popPin.note.trim())) {
+    const pt = map.project(popPin.at);
+    const pop = ensureOverlay(host, ".pin-pop", "pin-pop");
+    pop.style.left = `${Math.min(width - 180, Math.max(8, pt.x + 18))}px`;
+    pop.style.top = `${Math.max(8, pt.y - 78)}px`;
+    pop.innerHTML = `<strong>${esc(pinChipLabel(popPin.kind, pinYards(origin, popPin.at)))}</strong><div>${esc(popPin.note || "No note")}</div>`;
+  } else {
+    host.querySelector(".pin-pop")?.remove();
   }
-  bindPinOverlay(host);
 }
 
-function bindPinOverlay(host: HTMLElement): void {
-  host.querySelectorAll<HTMLElement>("[data-pin]").forEach((el) => {
-    el.addEventListener("click", (event) => {
+function paintScoutLeg(host: HTMLElement, leg: "tee" | "green", from: LatLng, to: LatLng, label: string): void {
+  if (!map) return;
+  const a = map.project(from);
+  const b = map.project(to);
+  const chip = ensureOverlay(host, `.scout-leg[data-leg="${leg}"]`, "scout-leg");
+  chip.dataset.leg = leg;
+  chip.style.left = `${(a.x + b.x) / 2}px`;
+  chip.style.top = `${(a.y + b.y) / 2}px`;
+  chip.textContent = label;
+}
+
+function bindPinNode(el: HTMLElement): void {
+  el.querySelectorAll<HTMLElement>("[data-pin]").forEach((node) => {
+    node.addEventListener("click", (event) => {
       event.stopPropagation();
-      const id = el.dataset.pin!;
+      const id = node.dataset.pin!;
       if (pinDragMoved) {
         pinDragMoved = false;
         return;
       }
       if (screen === "scout") {
-        scoutEditId = scoutEditId === id ? null : id;
-        render();
-        app().querySelector<HTMLElement>("[data-edit-note]")?.scrollIntoView({ block: "nearest" });
+        selectScoutPin(id);
         return;
       }
       pinPopover = pinPopover === id ? null : id;
       paintMapOverlays();
     });
-    el.addEventListener("pointerdown", (event) => startPinDrag(event, el.dataset.pin!));
+    node.addEventListener("pointerdown", (event) => startPinDrag(event, node.dataset.pin!));
   });
+}
+
+function selectScoutPin(id: string): void {
+  scoutEditId = id;
+  scoutTool = "pin";
+  scoutMenu = null;
+  refreshScoutWork();
+  paintMapOverlays();
 }
 
 let pinDragMoved = false;
@@ -6130,11 +6196,13 @@ function openScout(): void {
   startBookId = book.id;
   scoutHole = 1;
   scoutTool = "pin";
-  scoutKind = null;
+  scoutKind = "carry";
   scoutNote = "";
-  scoutPending = null;
+  scoutTarget = null;
+  scoutTargetHole = 0;
   scoutEditId = null;
   scoutMenu = null;
+  scoutRenameId = null;
   screen = "scout";
   stopGps();
   render();
@@ -6144,55 +6212,108 @@ function scoutHoleData(): HoleData {
   return course().holes[scoutHole - 1];
 }
 
+function scoutTee(): LatLng {
+  return selectedTeePoint(scoutHoleData(), course().teeSets, prefs.teeId);
+}
+
+function ensureScoutTarget(): void {
+  if (scoutTarget && scoutTargetHole === scoutHole) return;
+  scoutTarget = seedScoutTarget(scoutTee(), scoutHoleData().pin);
+  scoutTargetHole = scoutHole;
+}
+
+function scoutFrameBottom(): number {
+  const work = document.querySelector<HTMLElement>(".scout-work");
+  const height = work?.getBoundingClientRect().height ?? 0;
+  const screenH = document.querySelector<HTMLElement>(".scout-screen")?.clientHeight ?? 640;
+  return Math.ceil(Math.min(height || screenH * 0.26, screenH * 0.28)) + 8;
+}
+
 function renderScout(): void {
-  const book = activeBook();
   const hole = scoutHoleData();
-  const plan = planFor(book, scoutHole);
-  const pins = holePins(scoutHole);
+  ensureScoutTarget();
   app().innerHTML = `
     <div class="scout-screen">
       <canvas id="hole-canvas" aria-label="Scout map"></canvas>
       <div class="scout-head">
         <button class="scout-exit" data-act="exit-scout">‹ Exit</button>
-        <div><strong>Scout · Hole ${scoutHole}</strong><span>${esc(book?.name ?? "Yardage Book")} · No round started</span></div>
-      </div>
-      <div class="scout-work">
-        <div class="scout-tools">
-          <button class="scout-tool ${scoutTool === "pin" ? "on" : ""}" data-scout-tool="pin">Drop Pin</button>
-          <button class="scout-tool ${scoutTool === "plan" ? "on" : ""}" data-scout-tool="plan">Hole Plan</button>
-          <button class="scout-tool ${scoutTool === "books" ? "on" : ""}" data-scout-tool="books">Books / Share</button>
-          <button class="scout-more" data-scout-tool="menu" aria-label="Course menu">⋯</button>
+        <div class="scout-hole-nav">
+          <button data-scout-step="-1" aria-label="Previous hole">‹</button>
+          <strong>Hole ${scoutHole}</strong>
+          <button data-scout-step="1" aria-label="Next hole">›</button>
         </div>
-        ${scoutBodyHtml(book, plan, pins)}
       </div>
+      <div class="caddie-yards scout-yards" id="scout-yards"></div>
+      <div class="scout-work"></div>
     </div>`;
+  refreshScoutWork();
+  updateScoutYards();
   const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
   map = new HoleMap({
     canvas,
-    onHoleTap: (_point, screenPt) => onScoutMapTap(screenPt),
     onView: () => paintMapOverlays(),
-    onChange: () => paintMapOverlays(),
+    onChange: () => {
+      const next = map?.getTarget();
+      if (next) {
+        scoutTarget = next;
+        scoutTargetHole = scoutHole;
+      }
+      if (scoutEditId) {
+        scoutEditId = null;
+        refreshScoutWork();
+      }
+      paintMapOverlays();
+    },
   });
   map.resize();
-  const tee = selectedTeePoint(hole, course().teeSets, prefs.teeId);
+  const tee = scoutTee();
   map.setScene({
     course: course(),
     hole,
     pin: hole.pin,
     player: tee,
-    target: null,
+    target: scoutTarget,
     mode: settings.mapMode,
     demoDrag: false,
     fit: true,
-    frameTop: 78,
-    frameBottom: Math.round((canvas.parentElement?.clientHeight ?? 640) * 0.48),
+    frameTop: 168,
+    frameBottom: scoutFrameBottom(),
     view: "hole",
     pinEdit: false,
-    scoutTap: true,
+    scoutTap: false,
     placeHold: false,
   });
   paintMapOverlays();
-  bindScout(canvas);
+  bindScout();
+}
+
+function updateScoutYards(): void {
+  const box = document.getElementById("scout-yards");
+  if (!box) return;
+  const hole = scoutHoleData();
+  const fmb = frontMiddleBack(scoutTee(), hole, hole.pin);
+  const units = settings.units;
+  box.innerHTML = `
+    <div class="lbl">BACK</div><div class="bf">${formatYards(fmb.back, units)}</div>
+    <div class="lbl">MID</div><div class="mid">${formatYards(fmb.middle, units)}</div>
+    <div class="lbl">FRONT</div><div class="bf">${formatYards(fmb.front, units)}</div>`;
+}
+
+function refreshScoutWork(): void {
+  const work = document.querySelector<HTMLElement>(".scout-work");
+  if (!work) return;
+  const book = activeBook();
+  const plan = planFor(book, scoutHole);
+  const pins = holePins(scoutHole);
+  work.innerHTML = `
+    <div class="scout-tools">
+      <button class="scout-tool ${scoutTool === "pin" ? "on" : ""}" data-scout-tool="pin">Drop Pin</button>
+      <button class="scout-tool ${scoutTool === "plan" ? "on" : ""}" data-scout-tool="plan">Hole Plan</button>
+      <button class="scout-tool ${scoutTool === "books" ? "on" : ""}" data-scout-tool="books">Books / Share</button>
+      <button class="scout-more" data-scout-tool="menu" aria-label="Course menu">⋯</button>
+    </div>
+    ${scoutBodyHtml(book, plan, pins)}`;
+  bindScoutWork();
 }
 
 function scoutBodyHtml(book: YardageBook | null, plan: HolePlan, pins: BookPin[]): string {
@@ -6211,18 +6332,28 @@ function scoutBodyHtml(book: YardageBook | null, plan: HolePlan, pins: BookPin[]
     return `<div class="start-kicker"><span>HOLE PLAN · HOLE ${scoutHole}</span><span>${locked ? "Shared book" : "Saves automatically"}</span></div>
       <input class="plan-input" data-plan="teeTarget" value="${esc(plan.teeTarget)}" placeholder="Tee Target" ${locked ? "disabled" : ""} />
       <div class="safe-row">${(["L", "R", "Short", "Long"] as SafeMiss[]).map((miss) => `<button class="${plan.safeMiss === miss ? "on" : ""}" data-safe="${miss}" ${locked ? "disabled" : ""}>${miss}</button>`).join("")}</div>
+      <input class="plan-input" data-plan="safeMissNote" value="${esc(plan.safeMissNote)}" placeholder="Safe miss note" ${locked ? "disabled" : ""} />
       <input class="plan-input" data-plan="greenNote" value="${esc(plan.greenNote)}" placeholder="Green Note" ${locked ? "disabled" : ""} />`;
   }
   const edit = pins.find((pin) => pin.id === scoutEditId);
-  return `${edit ? `<div class="pin-edit">
-      <div class="start-kicker"><span>EDIT PIN</span><span>${esc(pinChipLabel(edit.kind, null, edit.note))}</span></div>
-      <div class="book-actions">
-        <button data-edit-kind="carry">Carry</button><button data-edit-kind="layup">Layup</button><button data-edit-kind="avoid">Avoid</button>
-        <button data-act="delete-pin">Delete</button>
+  if (edit) {
+    const yards = scoutPinYards(scoutTee(), edit.at);
+    const locked = Boolean(book?.shared);
+    return `<div class="pin-edit" data-scout-panel="edit">
+      <div class="pin-edit-head">
+        <strong>Edit · ${esc(pinChipLabel(edit.kind, yards))}</strong>
+        ${locked ? "" : `<button class="pin-delete" data-act="delete-pin">Delete</button>`}
+        <button class="pin-done" data-act="done-pin">Done</button>
       </div>
-      <input class="scout-input" data-edit-note value="${esc(edit.note)}" placeholder="Note" />
-    </div>` : ""}
-    <div class="start-kicker"><span>DROP PIN</span><span>${pins.length} pin${pins.length === 1 ? "" : "s"} on this hole</span></div>
+      <div class="pin-kinds">
+        <button class="pin-kind carry ${edit.kind === "carry" ? "on" : ""}" data-edit-kind="carry" ${locked ? "disabled" : ""}>Carry</button>
+        <button class="pin-kind layup ${edit.kind === "layup" ? "on" : ""}" data-edit-kind="layup" ${locked ? "disabled" : ""}>Layup</button>
+        <button class="pin-kind avoid ${edit.kind === "avoid" ? "on" : ""}" data-edit-kind="avoid" ${locked ? "disabled" : ""}>Avoid</button>
+      </div>
+      <input class="scout-input" data-edit-note value="${esc(edit.note)}" placeholder="Note" ${locked ? "disabled" : ""} />
+    </div>`;
+  }
+  return `<div class="pin-drop" data-scout-panel="drop">
     ${book?.shared ? `<p class="start-help">Shared book · Duplicate to Edit</p><button class="menu-row" data-act="dup-book">Duplicate to Edit</button>` : ""}
     <div class="pin-kinds">
       <button class="pin-kind carry ${scoutKind === "carry" ? "on" : ""}" data-kind="carry">Carry</button>
@@ -6230,7 +6361,8 @@ function scoutBodyHtml(book: YardageBook | null, plan: HolePlan, pins: BookPin[]
       <button class="pin-kind avoid ${scoutKind === "avoid" ? "on" : ""}" data-kind="avoid">Avoid</button>
     </div>
     <input class="scout-input" data-scout-note value="${esc(scoutNote)}" placeholder="Optional note" />
-    <button class="menu-row" data-act="arm-pin">${scoutPending ? "Pick Carry, Layup, or Avoid" : "Tap map to place"}</button>`;
+    <button class="scout-drop" data-act="drop-pin">+ Drop Pin at Target</button>
+  </div>`;
 }
 
 function pinSheetHtml(): string {
@@ -6251,6 +6383,7 @@ function booksShareHtml(): string {
   const courseBooks = booksForCourse(books, prefs.courseId);
   return `${courseBooks.map((book) => `<div class="plan-card">
       <strong>${esc(book.name)}</strong>
+      ${scoutRenameId === book.id ? `<input class="scout-input" data-rename-input="${esc(book.id)}" value="${esc(book.name)}" />` : ""}
       <div class="book-actions">
         <button data-open-book="${esc(book.id)}">Open</button>
         <button data-dup-book="${esc(book.id)}">Duplicate</button>
@@ -6259,77 +6392,77 @@ function booksShareHtml(): string {
         <button data-delete-book="${esc(book.id)}">Delete</button>
       </div>
     </div>`).join("")}
+    <input class="scout-input" data-new-book-name value="${esc(scoutNewName)}" placeholder="New book name" />
     <div class="book-actions">
       <button data-act="new-book">New book</button>
       <button data-act="import-book">Import</button>
     </div>
+    <textarea class="scout-input scout-import" data-import-text placeholder="Paste a shared book"></textarea>
     <input id="book-file" type="file" accept="application/json,.json" hidden />`;
 }
 
-function onScoutMapTap(screenPt: { x: number; y: number }): void {
-  if (!map) return;
-  const at = map.unproject(screenPt.x, Math.max(8, screenPt.y - 52));
-  crosshairAt = { x: screenPt.x, y: Math.max(8, screenPt.y - 52) };
-  if (scoutKind) {
-    saveScoutPin(at, scoutKind);
-    return;
-  }
-  scoutPending = at;
-  scoutTool = "pin";
+function goScoutHole(next: number): void {
+  scoutHole = Math.min(18, Math.max(1, next));
+  scoutMenu = null;
+  scoutEditId = null;
+  scoutTarget = null;
+  scoutTargetHole = 0;
   render();
 }
 
-function saveScoutPin(at: LatLng, kind: PinKind): void {
+function saveScoutPinAtTarget(): void {
   const book = activeBook();
+  const at = map?.getTarget() ?? scoutTarget;
+  const noteInput = app().querySelector<HTMLInputElement>("[data-scout-note]");
+  if (noteInput) scoutNote = noteInput.value;
   if (!book || book.shared) {
     toast("Duplicate this shared book to edit");
     return;
   }
-  book.pins.push({
-    id: uid(),
-    hole: scoutHole,
-    kind,
-    at: { ...at },
-    note: scoutNote.trim(),
-  });
+  if (!at) return;
+  dropPinAtTarget(book.pins, scoutHole, scoutKind, at, scoutNote, uid());
   book.updatedAt = Date.now();
-  scoutPending = null;
   scoutNote = "";
-  crosshairAt = null;
   persist();
-  render();
+  refreshScoutWork();
+  paintMapOverlays();
+  toast(`${scoutKind === "carry" ? "Carry" : scoutKind === "layup" ? "Layup" : "Avoid"} pin dropped`);
 }
 
-function bindScout(canvas: HTMLCanvasElement): void {
-  canvas.addEventListener("pointermove", (event) => {
-    const rect = canvas.getBoundingClientRect();
-    crosshairAt = { x: event.clientX - rect.left, y: Math.max(8, event.clientY - rect.top - 52) };
-    paintMapOverlays();
-  });
+function bindScout(): void {
   app().querySelector("[data-act=exit-scout]")?.addEventListener("click", () => {
     screen = "setup";
     render();
   });
+  app().querySelectorAll<HTMLElement>("[data-scout-step]").forEach((el) => {
+    el.addEventListener("click", () => goScoutHole(scoutHole + Number(el.dataset.scoutStep || 0)));
+  });
+}
+
+function bindScoutWork(): void {
   app().querySelectorAll<HTMLElement>("[data-scout-tool]").forEach((el) => {
     el.addEventListener("click", () => {
       const tool = el.dataset.scoutTool;
       scoutMenu = tool === "menu" ? "root" : null;
       if (tool === "pin" || tool === "plan" || tool === "books" || tool === "menu") scoutTool = tool;
-      render();
+      if (tool !== "pin") scoutEditId = null;
+      refreshScoutWork();
+      paintMapOverlays();
     });
   });
   app().querySelectorAll<HTMLElement>("[data-kind]").forEach((el) => {
     el.addEventListener("click", () => {
-      scoutKind = el.dataset.kind as PinKind;
-      if (scoutPending) saveScoutPin(scoutPending, scoutKind);
-      else render();
+      scoutKind = (el.dataset.kind as PinKind) || "carry";
+      refreshScoutWork();
     });
   });
-  app().querySelector<HTMLInputElement>("[data-scout-note]")?.addEventListener("change", (event) => {
+  app().querySelector<HTMLInputElement>("[data-scout-note]")?.addEventListener("input", (event) => {
     scoutNote = (event.target as HTMLInputElement).value;
   });
+  app().querySelector("[data-act=drop-pin]")?.addEventListener("click", () => saveScoutPinAtTarget());
   app().querySelectorAll<HTMLElement>("[data-plan]").forEach((el) => {
     el.addEventListener("change", () => saveScoutPlan());
+    el.addEventListener("input", () => saveScoutPlan());
   });
   app().querySelectorAll<HTMLElement>("[data-safe]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -6340,31 +6473,22 @@ function bindScout(canvas: HTMLCanvasElement): void {
       book.plans[String(scoutHole)] = plan;
       book.updatedAt = Date.now();
       persist();
-      render();
+      refreshScoutWork();
     });
   });
   app().querySelector("[data-act=pin-sheet]")?.addEventListener("click", () => {
     scoutMenu = "sheet";
-    render();
+    refreshScoutWork();
   });
   app().querySelector("[data-act=hole-list]")?.addEventListener("click", () => {
     scoutMenu = "holes";
-    render();
+    refreshScoutWork();
   });
   app().querySelectorAll<HTMLElement>("[data-scout-hole]").forEach((el) => {
-    el.addEventListener("click", () => {
-      scoutHole = Number(el.dataset.scoutHole) || 1;
-      scoutMenu = null;
-      scoutEditId = null;
-      render();
-    });
+    el.addEventListener("click", () => goScoutHole(Number(el.dataset.scoutHole) || 1));
   });
   app().querySelectorAll<HTMLElement>(".pin-sheet [data-scout-hole]").forEach((el) => {
-    el.addEventListener("click", () => {
-      scoutHole = Number(el.dataset.scoutHole) || 1;
-      scoutMenu = null;
-      render();
-    });
+    el.addEventListener("click", () => goScoutHole(Number(el.dataset.scoutHole) || 1));
   });
   app().querySelectorAll<HTMLElement>("[data-edit-kind]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -6373,16 +6497,22 @@ function bindScout(canvas: HTMLCanvasElement): void {
       if (!book || book.shared || !pin) return;
       pin.kind = el.dataset.editKind as PinKind;
       persist();
-      render();
+      refreshScoutWork();
+      paintMapOverlays();
     });
   });
-  app().querySelector<HTMLInputElement>("[data-edit-note]")?.addEventListener("change", (event) => {
+  app().querySelector<HTMLInputElement>("[data-edit-note]")?.addEventListener("input", (event) => {
     const book = activeBook();
     const pin = book?.pins.find((item) => item.id === scoutEditId);
     if (!book || book.shared || !pin) return;
     pin.note = (event.target as HTMLInputElement).value;
     persist();
-    render();
+    paintMapOverlays();
+  });
+  app().querySelector("[data-act=done-pin]")?.addEventListener("click", () => {
+    scoutEditId = null;
+    refreshScoutWork();
+    paintMapOverlays();
   });
   app().querySelector("[data-act=delete-pin]")?.addEventListener("click", () => {
     const book = activeBook();
@@ -6390,17 +6520,27 @@ function bindScout(canvas: HTMLCanvasElement): void {
     book.pins = book.pins.filter((pin) => pin.id !== scoutEditId);
     scoutEditId = null;
     persist();
-    render();
+    refreshScoutWork();
+    paintMapOverlays();
   });
   app().querySelector("[data-act=dup-book]")?.addEventListener("click", () => duplicateActiveBook());
+  app().querySelector<HTMLInputElement>("[data-new-book-name]")?.addEventListener("input", (event) => {
+    scoutNewName = (event.target as HTMLInputElement).value;
+  });
   app().querySelector("[data-act=new-book]")?.addEventListener("click", () => {
-    const book = createBook(prefs.courseId, "Yardage Book", books);
+    const book = createBook(prefs.courseId, scoutNewName.trim() || "Yardage Book", books);
     books.push(book);
     scoutBookId = book.id;
+    scoutNewName = "";
     persist();
-    render();
+    refreshScoutWork();
   });
   app().querySelector("[data-act=import-book]")?.addEventListener("click", () => {
+    const pasted = app().querySelector<HTMLTextAreaElement>("[data-import-text]")?.value.trim();
+    if (pasted) {
+      importBookText(pasted);
+      return;
+    }
     document.getElementById("book-file")?.click();
   });
   app().querySelector<HTMLInputElement>("#book-file")?.addEventListener("change", (event) => {
@@ -6412,7 +6552,7 @@ function bindScout(canvas: HTMLCanvasElement): void {
     el.addEventListener("click", () => {
       scoutBookId = el.dataset.openBook || scoutBookId;
       startBookId = scoutBookId;
-      render();
+      refreshScoutWork();
     });
   });
   app().querySelectorAll<HTMLElement>("[data-dup-book]").forEach((el) => {
@@ -6423,7 +6563,7 @@ function bindScout(canvas: HTMLCanvasElement): void {
       books.push(copy);
       scoutBookId = copy.id;
       persist();
-      render();
+      refreshScoutWork();
     });
   });
   app().querySelectorAll<HTMLElement>("[data-share-book]").forEach((el) => {
@@ -6436,11 +6576,15 @@ function bindScout(canvas: HTMLCanvasElement): void {
     el.addEventListener("click", () => {
       const book = books.find((item) => item.id === el.dataset.renameBook);
       if (!book || book.shared) return;
-      const name = window.prompt("Book name", book.name);
-      if (!name) return;
-      book.name = name.trim() || book.name;
-      persist();
-      render();
+      if (scoutRenameId === book.id) {
+        const input = app().querySelector<HTMLInputElement>(`[data-rename-input="${CSS.escape(book.id)}"]`);
+        book.name = input?.value.trim() || book.name;
+        scoutRenameId = null;
+        persist();
+      } else {
+        scoutRenameId = book.id;
+      }
+      refreshScoutWork();
     });
   });
   app().querySelectorAll<HTMLElement>("[data-delete-book]").forEach((el) => {
@@ -6468,8 +6612,10 @@ function saveScoutPlan(): void {
   if (!book || book.shared) return;
   const plan = planFor(book, scoutHole);
   const tee = app().querySelector<HTMLInputElement>("[data-plan=teeTarget]");
+  const miss = app().querySelector<HTMLInputElement>("[data-plan=safeMissNote]");
   const green = app().querySelector<HTMLInputElement>("[data-plan=greenNote]");
   if (tee) plan.teeTarget = tee.value;
+  if (miss) plan.safeMissNote = miss.value;
   if (green) plan.greenNote = green.value;
   book.plans[String(scoutHole)] = plan;
   book.updatedAt = Date.now();
