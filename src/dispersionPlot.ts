@@ -97,6 +97,155 @@ export function fairwayMissX(side: "left" | "fairway" | "right", yardsOff: numbe
   return side === "left" ? layout.cx - layout.stripHalf - off : layout.cx + layout.stripHalf + off;
 }
 
+export interface FairwaySpreadDot {
+  side: "left" | "fairway" | "right";
+  yards: number;
+  yardsOff: number;
+  hole: number;
+}
+
+export interface FairwaySpreadMark {
+  x: number;
+  y: number;
+  labelX: number;
+  labelY: number;
+  anchor: "start" | "middle" | "end";
+}
+
+function fairwayLaneBounds(side: FairwaySpreadDot["side"], layout: FairwayMissLayout): { minX: number; maxX: number } {
+  if (side === "fairway") return { minX: layout.cx - layout.stripHalf + 10, maxX: layout.cx + layout.stripHalf - 10 };
+  if (side === "left") return { minX: 18, maxX: layout.cx - layout.stripHalf - 8 };
+  return { minX: layout.cx + layout.stripHalf + 8, maxX: 382 };
+}
+
+function nearestFairwaySlot(
+  preferred: number,
+  y: number,
+  placed: Array<{ x: number; y: number }>,
+  minX: number,
+  maxX: number,
+  minSep: number,
+): number | null {
+  const blocked: Array<[number, number]> = [];
+  for (const other of placed) {
+    const dy = Math.abs(y - other.y);
+    if (dy >= minSep) continue;
+    const dx = Math.sqrt(minSep * minSep - dy * dy);
+    blocked.push([other.x - dx, other.x + dx]);
+  }
+  blocked.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const span of blocked) {
+    const last = merged[merged.length - 1];
+    if (!last || span[0] > last[1]) merged.push([span[0], span[1]]);
+    else last[1] = Math.max(last[1], span[1]);
+  }
+  const open: Array<[number, number]> = [];
+  let cursor = minX;
+  for (const [start, end] of merged) {
+    if (start > cursor) open.push([cursor, Math.min(maxX, start)]);
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < maxX) open.push([cursor, maxX]);
+  let best: number | null = null;
+  let bestDist = Infinity;
+  for (const [start, end] of open) {
+    if (end < start) continue;
+    const x = Math.max(start, Math.min(end, preferred));
+    const dist = Math.abs(x - preferred);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = x;
+    }
+  }
+  return best;
+}
+
+/** Keep each tee shot on its true yardage and slide colliding dots sideways inside their lane. */
+export function spreadFairwayDots(
+  dots: FairwaySpreadDot[],
+  layout: FairwayMissLayout,
+  yFor: (yards: number) => number,
+  options?: { minSep?: number; labelGap?: number },
+): FairwaySpreadMark[] {
+  const minSep = options?.minSep ?? 16;
+  const marks = dots.map((dot, index) => ({
+    index,
+    side: dot.side,
+    hole: dot.hole,
+    x: fairwayMissX(dot.side, dot.yardsOff, layout, 0),
+    y: yFor(dot.yards),
+  }));
+
+  for (const side of ["fairway", "left", "right"] as const) {
+    const lane = marks.filter((mark) => mark.side === side);
+    const bounds = fairwayLaneBounds(side, layout);
+    const order = [...lane].sort((a, b) => a.y - b.y || a.hole - b.hole || a.index - b.index);
+    const placed: Array<{ x: number; y: number }> = [];
+    let packed = true;
+    for (const mark of order) {
+      const preferred = Math.max(bounds.minX, Math.min(bounds.maxX, mark.x));
+      const slot = nearestFairwaySlot(preferred, mark.y, placed, bounds.minX, bounds.maxX, minSep);
+      if (slot == null) {
+        packed = false;
+        break;
+      }
+      mark.x = slot;
+      placed.push({ x: slot, y: mark.y });
+    }
+    if (!packed) {
+      const byY = [...lane].sort((a, b) => a.y - b.y || a.hole - b.hole || a.index - b.index);
+      const clusters: typeof byY[] = [];
+      for (const mark of byY) {
+        const cluster = clusters[clusters.length - 1];
+        if (cluster && mark.y - cluster[cluster.length - 1].y < minSep) cluster.push(mark);
+        else clusters.push([mark]);
+      }
+      for (const cluster of clusters) {
+        cluster.sort((a, b) => a.hole - b.hole || a.index - b.index);
+        const span = bounds.maxX - bounds.minX;
+        const step = cluster.length === 1 ? 0 : span / (cluster.length - 1);
+        cluster.forEach((mark, i) => {
+          mark.x = cluster.length === 1
+            ? Math.max(bounds.minX, Math.min(bounds.maxX, mark.x))
+            : bounds.minX + i * step;
+        });
+      }
+    }
+  }
+
+  const labels = marks.map((mark) => ({ x: mark.x, y: mark.y - 12 }));
+  const order = marks
+    .map((mark, index) => ({ mark, index }))
+    .sort((a, b) => a.mark.x - b.mark.x || a.mark.y - b.mark.y || a.index - b.index);
+  const placedLabels: Array<{ x: number; y: number }> = [];
+  for (const item of order) {
+    const candidates = [
+      { x: item.mark.x, y: item.mark.y - 16 },
+      { x: item.mark.x, y: item.mark.y + 22 },
+      { x: item.mark.x, y: item.mark.y - 28 },
+      { x: item.mark.x, y: item.mark.y + 34 },
+      { x: item.mark.x + 20, y: item.mark.y - 16 },
+      { x: item.mark.x - 20, y: item.mark.y - 16 },
+      { x: item.mark.x + 20, y: item.mark.y + 22 },
+      { x: item.mark.x - 20, y: item.mark.y + 22 },
+    ];
+    const clearOfDots = (point: { x: number; y: number }) => marks.every((mark) => Math.hypot(point.x - mark.x, point.y - mark.y) >= 18);
+    const clearOfLabels = (point: { x: number; y: number }) => placedLabels.every((other) => Math.abs(point.x - other.x) >= 18 || Math.abs(point.y - other.y) >= 12);
+    let chosen = candidates.find((candidate) => clearOfDots(candidate) && clearOfLabels(candidate)) ?? candidates[0];
+    labels[item.index] = chosen;
+    placedLabels.push(chosen);
+  }
+
+  return marks.map((mark, index) => ({
+    x: mark.x,
+    y: mark.y,
+    labelX: Math.max(16, Math.min(384, labels[index].x)),
+    labelY: Math.max(24, Math.min(336, labels[index].y)),
+    anchor: "middle",
+  }));
+}
+
 export interface LagPlotLayout {
   cx: number;
   cy: number;
@@ -128,8 +277,8 @@ export function lagLeaveSummary(dots: Array<{ feet: number; leaveFt: number; mad
 export function lagLeaveCallout(dot: { feet: number; leaveFt: number; made: boolean; putts: number }): string {
   const start = Math.round(dot.feet);
   const puttWord = dot.putts === 1 ? "1-putt" : `${dot.putts}-putt`;
-  if (dot.made) return `${start} ft -> holed (${puttWord})`;
-  return `${start} ft -> ${Math.round(dot.leaveFt)} ft left (${puttWord})`;
+  if (dot.made) return `${start} ft → holed (${puttWord})`;
+  return `${start} ft → ${Math.round(dot.leaveFt)} ft left (${puttWord})`;
 }
 
 export const SHOT_LEAD_MS = 700;
@@ -139,5 +288,142 @@ export function lagDotPx(dot: { x: number; y: number }, layout: LagPlotLayout): 
   return {
     x: layout.cx + dot.x * layout.ftPx,
     y: layout.cy - dot.y * layout.ftPx,
+  };
+}
+
+export interface RadialMark {
+  x: number;
+  y: number;
+}
+
+const LABEL_ANGLE = Math.PI / 2; // 6 o'clock, screen y grows downward
+
+function normAngle(angle: number): number {
+  const tau = Math.PI * 2;
+  let next = angle % tau;
+  if (next < 0) next += tau;
+  return next;
+}
+
+function angleDelta(a: number, b: number): number {
+  let delta = normAngle(a) - normAngle(b);
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  return delta;
+}
+
+/**
+ * Keep every mark at its true radius from the cup, and only rotate colliding
+ * marks around that ring until dots, hole labels, and the ring-label spoke clear.
+ */
+export function spreadRadialMarks(
+  points: RadialMark[],
+  cx: number,
+  cy: number,
+  options?: { minSep?: number; ringsPx?: number[]; labelBand?: number; labelGap?: number; labelSep?: number },
+): RadialMark[] {
+  const minSep = options?.minSep ?? 18;
+  const ringsPx = options?.ringsPx ?? [];
+  const labelBand = options?.labelBand ?? 16;
+  const labelGap = options?.labelGap ?? 0;
+  const labelSep = options?.labelSep ?? 0;
+  const marks = points.map((point, index) => {
+    const dx = point.x - cx;
+    const dy = point.y - cy;
+    const radius = Math.hypot(dx, dy);
+    return {
+      index,
+      radius,
+      angle: radius < 1.5 ? -Math.PI / 2 + index * 0.35 : Math.atan2(dy, dx),
+    };
+  });
+
+  const place = (mark: { radius: number; angle: number }): RadialMark => ({
+    x: cx + Math.cos(mark.angle) * mark.radius,
+    y: cy + Math.sin(mark.angle) * mark.radius,
+  });
+
+  for (let pass = 0; pass < 160; pass++) {
+    let moved = false;
+    for (let i = 0; i < marks.length; i++) {
+      for (let j = i + 1; j < marks.length; j++) {
+        const a = marks[i];
+        const b = marks[j];
+        if (a.radius < 1.5 || b.radius < 1.5) continue;
+        const pa = place(a);
+        const pb = place(b);
+        const dist = Math.hypot(pa.x - pb.x, pa.y - pb.y);
+        const labelDist = labelGap
+          ? Math.hypot(
+            radialLabelPoint(pa, cx, cy, labelGap).x - radialLabelPoint(pb, cx, cy, labelGap).x,
+            radialLabelPoint(pa, cx, cy, labelGap).y - radialLabelPoint(pb, cx, cy, labelGap).y,
+          )
+          : minSep;
+        if (dist >= minSep && labelDist >= labelSep) continue;
+        const ring = Math.max(6, (a.radius + b.radius) / 2);
+        const need = 2 * Math.asin(Math.min(1, Math.max(minSep, labelSep) / (2 * ring)));
+        let delta = angleDelta(b.angle, a.angle);
+        if (Math.abs(delta) < 0.001) delta = j > i ? 0.001 : -0.001;
+        const push = Math.abs(delta) < need ? (need - Math.abs(delta)) / 2 + 0.02 : 0.035;
+        const dir = delta >= 0 ? 1 : -1;
+        a.angle -= dir * push;
+        b.angle += dir * push;
+        moved = true;
+      }
+    }
+    for (const mark of marks) {
+      if (mark.radius < 1.5) continue;
+      const nearRing = ringsPx.some((ring) => Math.abs(mark.radius - ring) < labelBand);
+      if (!nearRing) continue;
+      const off = angleDelta(mark.angle, LABEL_ANGLE);
+      const clear = Math.max(0.5, (minSep + 10) / Math.max(mark.radius, 12));
+      if (Math.abs(off) >= clear) continue;
+      mark.angle += off >= 0 ? clear - off + 0.02 : -(clear + off) - 0.02;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+
+  return marks.map((mark) => (mark.radius < 1.5 ? { x: cx, y: cy } : place(mark)));
+}
+
+/** Push overlapping hole labels apart without moving the dots they belong to. */
+export function separateRadialLabels(labels: RadialMark[], minSep = 18, max = 348): RadialMark[] {
+  const out = labels.map((label) => ({ ...label }));
+  for (let pass = 0; pass < 60; pass++) {
+    let moved = false;
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const dx = out[j].x - out[i].x;
+        const dy = out[j].y - out[i].y;
+        const dist = Math.hypot(dx, dy) || 0.01;
+        if (dist >= minSep) continue;
+        const push = (minSep - dist) / 2 + 0.2;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        out[i].x -= ux * push;
+        out[i].y -= uy * push;
+        out[j].x += ux * push;
+        out[j].y += uy * push;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return out.map((label) => ({
+    x: Math.max(12, Math.min(348, label.x)),
+    y: Math.max(12, Math.min(max, label.y)),
+  }));
+}
+
+/** Place a hole label just outside its dot, away from the cup. */
+export function radialLabelPoint(point: RadialMark, cx: number, cy: number, gap = 11): RadialMark {
+  const dx = point.x - cx;
+  const dy = point.y - cy;
+  const radius = Math.hypot(dx, dy);
+  if (radius < 1.5) return { x: cx, y: cy - gap - 2 };
+  return {
+    x: point.x + (dx / radius) * gap,
+    y: point.y + (dy / radius) * gap,
   };
 }

@@ -24,7 +24,10 @@ export type Screen =
   | "builder"
   | "edit"
   | "green"
-  | "shots";
+  | "shots"
+  | "start"
+  | "scout"
+  | "profiles";
 
 export interface TeeSet {
   id: string;
@@ -147,6 +150,10 @@ export interface Round {
   holes: HoleScore[];
   sample?: boolean;
   label?: string;
+  profileId?: string | null;
+  bookId?: string | null;
+  caddieHud?: boolean;
+  tournamentLegal?: boolean;
 }
 
 export interface Settings {
@@ -156,6 +163,7 @@ export interface Settings {
   clubs: Club[];
   mapMode: MapMode;
   playsLike: boolean;
+  testMode: boolean;
 }
 
 export interface WindReading {

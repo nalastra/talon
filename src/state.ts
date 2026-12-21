@@ -30,6 +30,7 @@ export const defaultSettings = (): Settings => ({
   clubs: DEFAULT_CLUBS.map((c) => ({ ...c })),
   mapMode: "sat",
   playsLike: true,
+  testMode: false,
 });
 
 export function loadSettings(): Settings {
@@ -45,6 +46,7 @@ export function loadSettings(): Settings {
       clubs: parsed.clubs?.length ? parsed.clubs : base.clubs,
       mapMode: (parsed.mapMode as MapMode) ?? "sat",
       playsLike: parsed.playsLike !== false,
+      testMode: Boolean(parsed.testMode),
     };
   } catch {
     return defaultSettings();

@@ -63,6 +63,8 @@ export interface HoleMapOptions {
   onPlacePutt?: (point: LatLng) => void;
   onPuttTap?: (index: number) => void;
   onImagery?: () => void;
+  onHoleTap?: (point: LatLng, screen: { x: number; y: number }) => void;
+  onView?: () => void;
 }
 
 interface TileRec {
@@ -121,6 +123,8 @@ export class HoleMap {
   private onPlaceShot?: (point: LatLng) => void;
   private onPlacePutt?: (point: LatLng) => void;
   private onPuttTap?: (index: number) => void;
+  private onHoleTap?: (point: LatLng, screen: { x: number; y: number }) => void;
+  private onView?: () => void;
   private placeMode = false;
   private placeFocus = false;
   private shotAdjust = false;
@@ -168,6 +172,8 @@ export class HoleMap {
   private editShots = false;
   private puttEdit = true;
   private pinEdit = true;
+  private scoutTap = false;
+  private greenTapPin = false;
   private frameMode: "overview" | "approach" = "overview";
   private fitted = false;
   private dragMoved = false;
@@ -188,6 +194,8 @@ export class HoleMap {
     this.onPlacePutt = opts.onPlacePutt;
     this.onPuttTap = opts.onPuttTap;
     this.onImagery = opts.onImagery;
+    this.onHoleTap = opts.onHoleTap;
+    this.onView = opts.onView;
     this.bind();
     this.resize();
   }
@@ -250,6 +258,8 @@ export class HoleMap {
     puttEdit?: boolean;
     pinEdit?: boolean;
     frameMode?: "overview" | "approach";
+    scoutTap?: boolean;
+    greenTapPin?: boolean;
   }): void {
     const holeChanged = this.hole?.number !== args.hole.number || this.course?.id !== args.course.id;
     const nextTop = args.frameTop ?? 0;
@@ -292,6 +302,8 @@ export class HoleMap {
     if (args.editShots !== undefined) this.editShots = args.editShots;
     if (args.puttEdit !== undefined) this.puttEdit = args.puttEdit;
     if (args.pinEdit !== undefined) this.pinEdit = args.pinEdit;
+    if (args.scoutTap !== undefined) this.scoutTap = args.scoutTap;
+    if (args.greenTapPin !== undefined) this.greenTapPin = args.greenTapPin;
     const modeChanged = args.frameMode !== undefined && args.frameMode !== this.frameMode;
     if (args.frameMode !== undefined) this.frameMode = args.frameMode;
     if (!this.placeHold) this.clearPlaceHoldTimer();
@@ -514,9 +526,20 @@ export class HoleMap {
     return this.toScreen(p);
   }
 
+  unproject(x: number, y: number): LatLng {
+    return this.fromScreen(x, y);
+  }
+
   resize(): void {
     const host = this.canvas.parentElement;
-    const rect = host?.getBoundingClientRect() ?? this.canvas.getBoundingClientRect();
+    const hostRect = host?.getBoundingClientRect();
+    const canvasRect = this.canvas.getBoundingClientRect();
+    // Replay canvases are pinned to the viewport. Size the bitmap to whichever
+    // box actually reaches the screen edge so a short parent cannot leave a band.
+    const rect = {
+      width: Math.max(hostRect?.width ?? 0, canvasRect.width),
+      height: Math.max(hostRect?.height ?? 0, canvasRect.height),
+    };
     // A backgrounded iOS tab can report a collapsed box. Keep the last good size
     // so the bitmap is not rebuilt into a stretched sliver.
     if (rect.width < 2 || rect.height < 2) return;
@@ -1192,6 +1215,7 @@ export class HoleMap {
       this.panBy(dx, dy);
       this.lastPtr = pt;
       this.requestDraw();
+      this.onView?.();
       if (this.shotAdjust) this.applyAdjustShot();
       if (this.puttAdjust) this.applyAdjustPutt();
       if (this.view === "edit" || this.placeFocus || this.shotAdjust || this.puttAdjust) this.onChange?.();
@@ -1319,7 +1343,12 @@ export class HoleMap {
       } else if (this.view === "hole") {
         const shot = this.hitShot(pt);
         if (shot && this.editShots) this.onShotTap?.(shot.id);
-        else if (!shot) {
+        else if (this.scoutTap) {
+          this.onHoleTap?.(world, pt);
+        } else if (this.greenTapPin && this.hole && pointInPolygon(world, this.hole.greenPolygon)) {
+          this.pin = world;
+          this.onChange?.();
+        } else if (!shot) {
           this.target = world;
           this.onChange?.();
         }
@@ -1525,6 +1554,7 @@ export class HoleMap {
     this.raf = requestAnimationFrame(() => {
       this.raf = 0;
       this.draw();
+      this.onView?.();
     });
   }
 

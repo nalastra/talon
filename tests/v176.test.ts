@@ -85,7 +85,7 @@ describe("lag leave context", () => {
     ]);
     assert.ok(summary);
     assert.ok(Math.abs(summary.avgLeaveFt - 3.5) < 0.01);
-    assert.equal(lagLeaveCallout({ feet: 38, leaveFt: 3, made: false, putts: 2 }), "38 ft -> 3 ft left (2-putt)");
+    assert.equal(lagLeaveCallout({ feet: 38, leaveFt: 3, made: false, putts: 2 }), "38 ft → 3 ft left (2-putt)");
   });
 });
 
@@ -97,8 +97,8 @@ describe("single-shot replay timing", () => {
 });
 
 describe("shell cache", () => {
-  it("bumps the service worker shell cache to v11", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v11/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v11/);
+  it("bumps the service worker shell cache to v13", () => {
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v13/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v13/);
   });
 });

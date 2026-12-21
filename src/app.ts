@@ -11,7 +11,7 @@ import {
 } from "./courses";
 import { clubMark } from "./clubMark";
 import { recalculateHoleAndRound, recalculateRound } from "./roundRecalc";
-import { fairwayMissLayout, fairwayMissX, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
+import { fairwayMissLayout, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, radialLabelPoint, separateRadialLabels, spreadFairwayDots, spreadRadialMarks, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
 import { buildHighlightReel, highlightAdvanceStillArmed, type HighlightShot } from "./highlights";
 import { liveClubTapLogsAtGps, mapPlacementArmed } from "./liveShot";
 import { PUTT_DISTANCE_CHIPS, clampPuttToPolygon, puttAtFeetOnGreen, puttFeetFromPin } from "./puttPlace";
@@ -22,11 +22,13 @@ import {
   destination,
   detectLie,
   formatYards,
+  frontMiddleBack,
   lieLabel,
   nearestPointOnPolygon,
   playsLikeYards,
   pointInPolygon,
   classifyGreenMiss,
+  lateralCrossMeters,
   lateralMissSide,
   pinFitsHole,
   suggestClub,
@@ -66,6 +68,49 @@ import {
   saveSettings,
   type Prefs,
 } from "./state";
+import {
+  bagForProfile,
+  carryChart,
+  createProfile,
+  loadProfiles,
+  profileById,
+  roundProfileId,
+  saveProfiles,
+  type PlayerProfile,
+} from "./profiles";
+import {
+  chooseClub,
+  chooseSource,
+  chooseSpot,
+  emptyDraft,
+  shotDraftReady,
+  type ShotDraft,
+  type ShotSource,
+} from "./shotFlow";
+import {
+  booksForCourse,
+  createBook,
+  duplicateBook,
+  encodeShareHash,
+  holesCovered,
+  importSharedBook,
+  labelSides,
+  loadBooks,
+  loadStartPrefs,
+  pinChipLabel,
+  pinCount,
+  planFor,
+  saveBooks,
+  saveStartPrefs,
+  selectedBookId,
+  sharePayload,
+  suggestedCaddieHud,
+  type BookPin,
+  type HolePlan,
+  type PinKind,
+  type SafeMiss,
+  type YardageBook,
+} from "./yardageBook";
 import type {
   CourseData,
   GpsFix,
@@ -178,6 +223,33 @@ let singleShotRaf = 0;
 let singleShotBorn = 0;
 let builderHole = 1;
 let builderShots: LatLng[] = [];
+let books: YardageBook[] = [];
+let profiles: PlayerProfile[] = [];
+let startPrefs = loadStartPrefs();
+let roundsProfileFilter = "all";
+let shotSheet = false;
+let shotDraft: ShotDraft = emptyDraft("gps");
+let shotWaitMap = false;
+let undoShot: { hole: number; id: string; club: string } | null = null;
+let planOpen = false;
+let planTab: "plan" | "carry" = "plan";
+let caddiePinSet = false;
+let pinPopover: string | null = null;
+let roundMenu = false;
+let scoutHole = 1;
+let scoutBookId: string | null = null;
+let scoutTool: "pin" | "plan" | "books" | "menu" = "pin";
+let scoutKind: PinKind | null = null;
+let scoutNote = "";
+let scoutPending: LatLng | null = null;
+let scoutEditId: string | null = null;
+let scoutMenu: "root" | "holes" | "sheet" | null = null;
+let profileEditId: string | null = null;
+let startProfileId: string | null = null;
+let startBookId: string | null = null;
+let startCaddie = false;
+let startTournament = false;
+let crosshairAt: { x: number; y: number } | null = null;
 let holdTimer = 0;
 let holdStart = 0;
 
@@ -222,6 +294,37 @@ function persist(): void {
     if (idx >= 0) rounds[idx] = active;
   }
   saveRounds(rounds);
+  saveBooks(books);
+  saveProfiles(profiles);
+  saveStartPrefs(startPrefs);
+}
+
+function tournamentOn(): boolean {
+  if (active && active.tournamentLegal != null) return Boolean(active.tournamentLegal);
+  return settings.tournamentMode;
+}
+
+function caddieOn(): boolean {
+  return Boolean(active?.caddieHud) && !viewOnly() && !roundEdit && !holeEdit;
+}
+
+function seedCaddieTarget(): void {
+  if (!caddieOn() || target || !player) return;
+  const pin = currentPin();
+  const total = yardsBetween(player, pin);
+  if (total < 40) return;
+  const carry = Math.min(165, Math.max(40, total - 30));
+  target = destination(player, bearingDeg(player, pin), carry);
+}
+
+function activeBook(): YardageBook | null {
+  const id = screen === "scout" ? scoutBookId : active?.bookId;
+  return books.find((book) => book.id === id) ?? null;
+}
+
+function resetLagState(): void {
+  lagBucket = "all";
+  lagCallout = "";
 }
 
 function toast(msg: string): void {
@@ -263,11 +366,14 @@ function suggestedClubNow(): string {
   const remain = player ? yardsBetween(player, currentPin()) : 150;
   const first = swingsOf(active.holes[active.currentHole - 1]).length === 0;
   const holeScore = active.holes[active.currentHole - 1];
-  return (first || lie === "tee") && holeScore ? suggestedTeeClub(holeScore) : suggestClub(remain, settings.clubs, lie);
+  const bag = bagClubs();
+  return (first || lie === "tee") && holeScore ? suggestedTeeClub(holeScore) : suggestClub(remain, bag, lie);
 }
 
 function clubToLog(): string {
-  return userPickedClub ?? suggestedClubNow();
+  if (userPickedClub) return userPickedClub;
+  if (tournamentOn()) return bagClubs()[0]?.name ?? "7i";
+  return suggestedClubNow();
 }
 
 function formatRel(n: number): string {
@@ -463,7 +569,8 @@ function esc(value: string | number): string {
 }
 
 function bagClubs() {
-  return settings.clubs.filter((c) => c.carry > 0);
+  const profileId = active?.profileId ?? startProfileId;
+  return bagForProfile(profiles, profileId, settings.clubs);
 }
 
 function viewportHeight(): number {
@@ -513,6 +620,10 @@ export async function boot(): Promise<void> {
   settings = loadSettings();
   prefs = loadPrefs();
   rounds = loadRounds();
+  books = loadBooks();
+  profiles = loadProfiles();
+  startPrefs = loadStartPrefs();
+  importHashBook();
   if (!rounds.some((r) => r.id === "sample-reserve-blue-v4")) {
     rounds = rounds.filter((r) => !r.sample);
     rounds.unshift(buildSampleRound(courses));
@@ -544,10 +655,12 @@ export async function boot(): Promise<void> {
     if (screen === "setup") updateSetupBanner();
   });
   void refreshCacheStatus([getCourse(courses, prefs.courseId)]);
-  void fetchWind(courses[0].center.lat, courses[0].center.lng).then((w) => {
-    wind = w;
-    if (screen === "hole") updateHoleHud();
-  });
+  if (!settings.tournamentMode) {
+    void fetchWind(courses[0].center.lat, courses[0].center.lng).then((w) => {
+      wind = w;
+      if (screen === "hole") updateHoleHud();
+    });
+  }
   let resumeTimers: number[] = [];
   const resumeMap = () => {
     for (const id of resumeTimers) window.clearTimeout(id);
@@ -588,9 +701,12 @@ export async function boot(): Promise<void> {
 
 function render(): void {
   persist();
-  document.querySelector(".toast")?.remove();
+  if (!document.querySelector(".toast.undo")) document.querySelector(".toast")?.remove();
   destroyMap();
   if (screen === "setup") renderSetup();
+  else if (screen === "start") renderStartSheet();
+  else if (screen === "scout") renderScout();
+  else if (screen === "profiles") renderProfiles();
   else if (screen === "settings") renderSettings();
   else if (screen === "rounds") renderRounds();
   else if (screen === "scorecard") renderScorecard();
@@ -606,6 +722,31 @@ function render(): void {
   else renderHole();
   mountConfirm();
   bindBrandMarks(app());
+  applyKeptScroll();
+}
+
+let keptScroll: Array<{ sel: string; top: number }> = [];
+
+function keepScroll(...sels: string[]): void {
+  keptScroll = sels.flatMap((sel) => {
+    const el = document.querySelector<HTMLElement>(sel);
+    return el ? [{ sel, top: el.scrollTop }] : [];
+  });
+}
+
+function applyKeptScroll(): void {
+  if (!keptScroll.length) return;
+  const restore = () => {
+    for (const item of keptScroll) {
+      const el = document.querySelector<HTMLElement>(item.sel);
+      if (el) el.scrollTop = item.top;
+    }
+  };
+  restore();
+  requestAnimationFrame(() => {
+    restore();
+    keptScroll = [];
+  });
 }
 
 function destroyMap(): void {
@@ -643,7 +784,6 @@ function updateSetupBanner(): void {
 function renderSetup(): void {
   const c = getCourse(courses, prefs.courseId);
   const t = getTee(c, prefs.teeId);
-  const preview = prefs.mode === "demo";
   app().innerHTML = `
     <main class="screen setup-screen">
       <header class="topbar">
@@ -662,10 +802,6 @@ function renderSetup(): void {
       ${settings.tournamentMode ? `<p class="note">Tournament Mode is on · USGA Rule 4.3</p>` : ""}
       <div class="section-row">
         <div class="section-label">SELECT COURSE & TEES</div>
-        <div class="mode-pill" role="group" aria-label="GPS or Preview">
-          <button class="${preview ? "" : "active"}" data-act="mode-live">GPS</button>
-          <button class="${preview ? "active" : ""}" data-act="mode-demo">Preview</button>
-        </div>
       </div>
       <div class="course-list">
         ${courses.map((courseItem) => courseCard(courseItem)).join("")}
@@ -676,8 +812,9 @@ function renderSetup(): void {
             ? `<button class="cta resume-cta" data-act="resume"><span>Resume Round · Hole ${active.currentHole}</span></button>`
             : ""
         }
+        <button class="setup-book" data-act="yardage-book">Yardage Book</button>
         <button class="cta ${active && !active.finishedAt ? "secondary-cta" : ""}" data-act="start">
-          <span>${preview ? "Start Preview" : "Start Round"} · ${esc(teeShortName(t))} Tees · ${t.totalYardage.toLocaleString()} yd →</span>
+          <span>Start Round · ${esc(teeShortName(t))} Tees · ${t.totalYardage.toLocaleString()} yd →</span>
         </button>
       </div>
     </main>`;
@@ -728,18 +865,9 @@ function bindSetup(): void {
       } else if (act === "rounds") {
         screen = "rounds";
         render();
-      } else if (act === "mode-live") {
-        prefs.mode = "live";
-        player = null;
-        target = null;
-        gps = null;
-        lastFixAt = 0;
-        render();
-      } else if (act === "mode-demo") {
-        prefs.mode = "demo";
-        render();
       } else if (act === "resume") resumeRound();
-      else if (act === "start") requestStartRound();
+      else if (act === "start") openStartSheet();
+      else if (act === "yardage-book") openScout();
       else if (act === "cache") cacheSelectedCourse();
     });
   });
@@ -798,6 +926,18 @@ function requestStartRound(): void {
   startRound();
 }
 
+function openStartSheet(): void {
+  const pref = startPrefs[prefs.courseId] ?? {};
+  if (pref.teeId) prefs.teeId = pref.teeId;
+  startProfileId = pref.profileId ?? null;
+  const courseBooks = booksForCourse(books, prefs.courseId);
+  startBookId = selectedBookId(books, prefs.courseId, pref.bookId);
+  startCaddie = suggestedCaddieHud(courseBooks.length, pref);
+  startTournament = pref.tournamentLegal ?? settings.tournamentMode;
+  screen = "start";
+  render();
+}
+
 function liveFixUsable(): boolean {
   return !!gps && !gpsError && Date.now() - lastFixAt <= 15000 && gps.accuracy <= 40;
 }
@@ -826,14 +966,29 @@ function resetEditState(): void {
 function startRound(): void {
   const c = getCourse(courses, prefs.courseId);
   const t = getTee(c, prefs.teeId);
+  const mode = settings.testMode ? "demo" : "live";
+  prefs.mode = mode;
+  startPrefs[c.id] = {
+    ...(startPrefs[c.id] ?? {}),
+    teeId: t.id,
+    profileId: startProfileId,
+    bookId: startBookId,
+    caddieHud: startCaddie,
+    tournamentLegal: startTournament,
+  };
+  settings.tournamentMode = startTournament;
   active = {
     id: uid(),
     courseId: c.id,
     teeId: t.id,
-    mode: prefs.mode,
+    mode,
     startedAt: Date.now(),
     status: "active",
     currentHole: 1,
+    profileId: startProfileId,
+    bookId: startBookId,
+    caddieHud: startCaddie,
+    tournamentLegal: startTournament,
     holes: c.holes.map((h) => ({
       number: h.number,
       par: resolvePar(h, t),
@@ -849,13 +1004,20 @@ function startRound(): void {
   moveShotId = null;
   shotEditorOpen = false;
   clubPicker = false;
+  shotSheet = false;
+  shotWaitMap = false;
+  planOpen = false;
+  roundMenu = false;
+  caddiePinSet = false;
+  pinPopover = null;
   clearClubOverride();
   resetEditState();
+  resetLagState();
   placeShot = false;
   placeFocus = false;
-  player = prefs.mode === "live" ? null : { ...selectedTeePoint(c.holes[0], c.teeSets, t.id) };
+  player = mode === "live" ? null : { ...selectedTeePoint(c.holes[0], c.teeSets, t.id) };
   screen = "hole";
-  if (prefs.mode === "live") startGps();
+  if (mode === "live") startGps();
   else stopGps();
   if (navigator.onLine) cacheSelectedCourse();
   render();
@@ -888,6 +1050,7 @@ function startGps(): void {
           syncGreen();
           refreshGreenGpsNote();
         } else {
+          seedCaddieTarget();
           syncMap();
           updateHoleHud();
           refreshDock();
@@ -953,6 +1116,24 @@ function renderSettings(): void {
                 `<button class="${settings.sgBenchmark === b ? "active" : ""}" data-bench="${b}">${b === "pga" ? "PGA" : b === "10" ? "10 HCP" : b}</button>`,
             )
             .join("")}
+        </div>
+      </section>
+      <section class="card">
+        <div class="row-between">
+          <div>
+            <strong>Player Profiles</strong>
+            <p class="note">Optional bags, carry charts, and round filters.</p>
+          </div>
+          <button class="util" data-act="profiles" style="width:auto;padding:0 12px">Manage</button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="row-between">
+          <div>
+            <strong>Test Mode</strong>
+            <p class="note">Simulated shot dropping for indoor checks. Yardage Book never starts a round.</p>
+          </div>
+          <button class="switch ${settings.testMode ? "on" : ""}" data-act="test-mode" aria-pressed="${settings.testMode}"><i></i></button>
         </div>
       </section>
       <section class="card">
@@ -1028,16 +1209,29 @@ function renderSettings(): void {
   });
   app().querySelector("[data-act=cache]")?.addEventListener("click", () => cacheSelectedCourse());
   app().querySelector("[data-act=clear-rounds]")?.addEventListener("click", () => askClearRounds());
+  app().querySelector("[data-act=profiles]")?.addEventListener("click", () => {
+    screen = "profiles";
+    render();
+  });
+  app().querySelector("[data-act=test-mode]")?.addEventListener("click", () => {
+    settings.testMode = !settings.testMode;
+    render();
+  });
   app().querySelectorAll<HTMLElement>("[data-bench]").forEach((el) => {
     el.addEventListener("click", () => {
       settings.sgBenchmark = el.dataset.bench as SgBenchmark;
+      keepScroll(".screen.scroll");
       render();
     });
   });
 }
 
 function renderRounds(): void {
-  const visible = rounds.filter((round) => roundsCourseFilter === "all" || round.courseId === roundsCourseFilter);
+  const visible = rounds.filter((round) => {
+    const courseOk = roundsCourseFilter === "all" || round.courseId === roundsCourseFilter;
+    const profileOk = roundsProfileFilter === "all" || roundProfileId(round.profileId) === roundsProfileFilter;
+    return courseOk && profileOk;
+  });
   const finished = visible.filter((round) => round.finishedAt);
   const totals = scoredRoundTotals(visible);
   const avg = totals.length ? Math.round(totals.reduce((sum, n) => sum + n, 0) / totals.length) : null;
@@ -1048,6 +1242,7 @@ function renderRounds(): void {
     ["micke-grove", "Micke Grove"],
     ["swenson-park", "Swenson"],
   ] as const;
+  const profileChips = [["all", "All"], ["default", "Default"], ...profiles.map((profile) => [profile.id, profile.name] as const)];
   app().innerHTML = `
     <main class="screen scroll rounds-screen">
       <div class="rounds-head">
@@ -1067,6 +1262,9 @@ function renderRounds(): void {
           <div class="rounds-chips" role="group" aria-label="Filter rounds by course">
             ${chips.map(([id, label]) => `<button class="${roundsCourseFilter === id ? "on" : ""}" data-course-filter="${id}">${label}</button>`).join("")}
           </div>
+          <div class="rounds-chips rounds-profile" role="group" aria-label="Filter rounds by player">
+            ${profileChips.map(([id, label]) => `<button class="${roundsProfileFilter === id ? "on" : ""}" data-profile-filter="${esc(id)}">${esc(label)}</button>`).join("")}
+          </div>
         </div>
       </div>
       <div class="rounds-list">
@@ -1077,7 +1275,7 @@ function renderRounds(): void {
           return `<div class="round-row">
             <button class="card" data-round="${esc(r.id)}">
               <strong>${esc(r.label ?? c.displayName)}</strong>
-              <p class="note">${esc(c.displayName)} · ${esc(getTee(c, r.teeId).name)} · ${r.finishedAt ? `${total} (${formatRel(scoreToPar(r))})` : "In progress"}</p>
+              <p class="note">${esc(c.displayName)} · ${esc(profileById(profiles, r.profileId)?.name ?? "Default")} · ${esc(getTee(c, r.teeId).name)} · ${r.finishedAt ? `${total} (${formatRel(scoreToPar(r))})` : "In progress"}</p>
             </button>
             <div class="round-actions">
               ${r.finishedAt ? `<button class="round-edit" data-edit-round="${esc(r.id)}">Edit</button>` : ""}
@@ -1097,6 +1295,14 @@ function renderRounds(): void {
   app().querySelectorAll<HTMLElement>("[data-course-filter]").forEach((el) => {
     el.addEventListener("click", () => {
       roundsCourseFilter = el.dataset.courseFilter || "all";
+      keepScroll(".rounds-screen");
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-profile-filter]").forEach((el) => {
+    el.addEventListener("click", () => {
+      roundsProfileFilter = el.dataset.profileFilter || "all";
+      keepScroll(".rounds-screen");
       render();
     });
   });
@@ -1109,12 +1315,14 @@ function renderRounds(): void {
         screen = "hole";
         player = r.mode === "demo" ? { ...selectedTeePoint(holeData(r.currentHole), course().teeSets, r.teeId) } : player;
         target = null;
+        resetLagState();
         render();
         return;
       }
       playbackRound = r;
       playbackHole = 18;
       screen = "playback";
+      resetLagState();
       render();
     });
   });
@@ -1147,6 +1355,7 @@ function deleteSavedRound(id: string): void {
     active = null;
     stopGps();
   }
+  resetLagState();
   if (playbackRound?.id === id) playbackRound = null;
   saveRounds(rounds);
   saveActiveRound(active && !active.finishedAt ? active : null);
@@ -1257,6 +1466,7 @@ function renderScorecard(): void {
   app().querySelectorAll<HTMLElement>("[data-tab]").forEach((el) => {
     el.addEventListener("click", () => {
       scoreTab = el.dataset.tab as typeof scoreTab;
+      keepScroll(".score-table-wrap");
       render();
     });
   });
@@ -1558,9 +1768,13 @@ function renderHole(): void {
     render();
     return;
   }
+  if (caddieOn()) {
+    renderCaddieHole();
+    return;
+  }
   const h = holeData();
   const hs = active.holes[h.number - 1];
-  const trn = settings.tournamentMode;
+  const trn = tournamentOn();
   const shotCount = holeShotTotal(hs);
   app().innerHTML = `
     <div class="hole-shell ${viewOnly() ? "view-only" : ""}">
@@ -1597,7 +1811,9 @@ function renderHole(): void {
         ${placeShot && !placeFocus ? placePromptHtml() : ""}
         ${placeFocus ? placeConfirmHtml() : ""}
         ${shotEditorOpen ? `<div class="shot-adjust-hint" id="shot-adjust-readout">Slide the map to place the shot</div>` : ""}
-        <div id="club-strip" class="club-strip ${clubPicker ? "open" : ""}"></div>
+        <div id="club-strip" class="club-strip"></div>
+        ${shotWaitMap ? `<div class="map-wait">${shotDraft.club ? `Tap the map to log ${esc(shotDraft.club)}` : "Tap the spot, then pick a club"}</div>` : ""}
+        ${shotSheet ? shotSheetHtml() : ""}
         <div class="dock" id="dock">
           <button data-act="shots">${shotChipLabel(shotCount)}</button>
           <div class="putt-step">
@@ -1608,7 +1824,7 @@ function renderHole(): void {
           ${
             holeEdit
               ? `<button class="shot-cta add-shot ${placeShot ? "placing" : ""}" data-act="add-shot">+ Add Shot</button>`
-              : `<button class="shot-cta" data-act="shot">+ SHOT</button>`
+              : `<button class="shot-cta" data-act="shot">+ Shot</button>`
           }
         </div>
         ${holePicker ? holePickerHtml(h.number) : ""}
@@ -1662,6 +1878,7 @@ function renderHole(): void {
     onShotMoved: (id, at) => moveShotAt(id, at),
     onPlaceShot: (at) => onMapPlaceTap(at),
     onImagery: () => refreshAttrib(),
+    onView: () => paintMapOverlays(),
   });
   map.resize();
   if (!player) player = { ...teeSpot(h) };
@@ -1723,8 +1940,8 @@ function holeFitBounds(h: HoleData): LatLng[] {
 function syncMap(fit = false): void {
   if (!map || !active) return;
   const h = holeData();
-  const headerEl = document.querySelector<HTMLElement>(".hole-header");
-  const dockEl = document.querySelector<HTMLElement>(".dock");
+  const headerEl = document.querySelector<HTMLElement>(".hole-header") ?? document.querySelector<HTMLElement>(".caddie-pill");
+  const dockEl = document.querySelector<HTMLElement>(".dock") ?? document.querySelector<HTMLElement>(".caddie-dock");
   const header = Math.ceil(headerEl?.getBoundingClientRect().height ?? 56) + 8;
   const sheet = document.querySelector<HTMLElement>(".shot-adjust-bar");
   const dock = sheet
@@ -1755,14 +1972,17 @@ function syncMap(fit = false): void {
     moveShotId,
     placeMode: mapPlaceArmed(),
     placeFocus,
-    placeHold: !viewOnly() && !shotEditorOpen && !holeEdit && !placeShot && !placeFocus && !moveShotId && !roundSheet && !holePicker && !clubPicker,
+    placeHold: !caddieOn() && !viewOnly() && !shotEditorOpen && !holeEdit && !placeShot && !placeFocus && !moveShotId && !roundSheet && !holePicker && !shotSheet && !shotWaitMap,
+    greenTapPin: caddieOn(),
   });
+  paintMapOverlays();
 }
 
 function mapPlaceArmed(): boolean {
+  if (shotWaitMap) return true;
   return mapPlacementArmed({
     placeShot,
-    clubPicker,
+    clubPicker: false,
     holeEdit,
     liveGps: liveGpsActive(),
     fixUsable: liveFixUsable(),
@@ -1808,6 +2028,16 @@ function onMapPlaceTap(at: LatLng): void {
     placeEditedShot(at);
     return;
   }
+  if (shotWaitMap) {
+    shotDraft = chooseSpot(shotDraft, at);
+    if (shotDraft.club) logShotAt(shotDraft.club, at);
+    else {
+      shotWaitMap = false;
+      shotSheet = true;
+      render();
+    }
+    return;
+  }
   beginShotPlaceFocus(at);
 }
 
@@ -1840,12 +2070,12 @@ function placedShotLie(at: LatLng, hs: HoleScore): Shot["lie"] {
 function suggestedTeeClub(hs: HoleScore): string {
   if (hs.par !== 3) return "Dr";
   const hole = holeData(hs.number);
-  return suggestClub(Math.max(1, yardsBetween(teeSpot(hole), hs.pin)), settings.clubs, "tee");
+  return suggestClub(Math.max(1, yardsBetween(teeSpot(hole), hs.pin)), bagClubs(), "tee");
 }
 
 function suggestedPlacedClub(at: LatLng, lie: Shot["lie"], hs: HoleScore): string {
   if (swingsOf(hs).length === 0 || lie === "tee") return suggestedTeeClub(hs);
-  return suggestClub(Math.max(1, yardsBetween(at, hs.pin)), settings.clubs, lie);
+  return suggestClub(Math.max(1, yardsBetween(at, hs.pin)), bagClubs(), lie);
 }
 
 function syncPlacePrompt(): void {
@@ -1942,7 +2172,11 @@ function updateHoleHud(): void {
   if (!map || !active || screen !== "hole") return;
   const hud = map.hud();
   if (!hud) return;
-  const trn = settings.tournamentMode;
+  if (caddieOn()) {
+    updateCaddieHud();
+    return;
+  }
+  const trn = tournamentOn();
   const units = settings.units;
   const stale = liveGpsActive() && (gpsStale || (lastFixAt > 0 && Date.now() - lastFixAt > 5000));
   const dim = stale ? "yard-dim" : "";
@@ -2003,7 +2237,7 @@ function updateHoleHud(): void {
       strip.innerHTML = "";
       strip.dataset.ready = "";
     } else {
-      const suggested = suggestedClubNow();
+      const suggested = tournamentOn() ? "" : suggestedClubNow();
       const chosen = userPickedClub ?? suggested;
       const signature = bagClubs().map((c) => c.name).join("|");
       if (strip.dataset.ready !== signature) {
@@ -2068,7 +2302,7 @@ function renderCompanion(hud: NonNullable<ReturnType<HoleMap["hud"]>>, dim: stri
   const shotCount = hs.shots.filter((s) => !s.putt).length;
   const units = settings.units;
   const u = unitSuffix(units);
-  const trn = settings.tournamentMode;
+  const trn = tournamentOn();
   const showPlays = !trn && settings.playsLike;
   const playsMid =
     showPlays && wind && player
@@ -2191,7 +2425,7 @@ function roundSettingsHtml(): string {
   const activeTee = tee();
   const rel = formatRel(scoreToPar(active));
   const thru = holesThru(active);
-  const playsDisabled = settings.tournamentMode;
+  const playsDisabled = tournamentOn();
   return `
     <div class="sheet-scrim" data-act="close-sheet"></div>
     <section class="round-sheet" role="dialog" aria-modal="true" aria-label="Round and Settings">
@@ -2275,7 +2509,14 @@ function roundSettingsHtml(): string {
                 <strong>Tournament Mode <em>USGA 4.3</em></strong>
                 <span>Hides Plays-Like & wind</span>
               </div>
-              <button class="switch ${settings.tournamentMode ? "on" : ""}" data-act="trn" aria-pressed="${settings.tournamentMode}" aria-label="Tournament Mode"><i></i></button>
+              <button class="switch ${tournamentOn() ? "on" : ""}" data-act="trn" aria-pressed="${tournamentOn()}" aria-label="Tournament Mode"><i></i></button>
+            </div>
+            <div class="sheet-line sheet-toggle">
+              <div>
+                <strong>Caddie HUD</strong>
+                <span>Ultra-clean map and hole notes</span>
+              </div>
+              <button class="switch ${active.caddieHud ? "on" : ""}" data-act="caddie" aria-pressed="${Boolean(active.caddieHud)}" aria-label="Caddie HUD"><i></i></button>
             </div>
             <div class="sheet-block sheet-bench">
               <div class="sheet-line">
@@ -2329,14 +2570,12 @@ function bindHole(): void {
   app().querySelectorAll<HTMLElement>("[data-jump]").forEach((el) => {
     el.addEventListener("click", () => jumpHole(Number(el.dataset.jump)));
   });
-  app().querySelector("[data-act=shot]")?.addEventListener("click", () => {
-    if (clubPicker) logShot(clubToLog());
-    else openClubPicker();
-  });
+  app().querySelector("[data-act=shot]")?.addEventListener("click", () => openShotSheet());
   app().querySelector("[data-act=add-shot]")?.addEventListener("click", () => {
     if (clubPicker) logShot(clubToLog());
     else openClubPicker();
   });
+  bindShotSheet();
   bindDoneEdit(app());
   bindEditFromView(app());
   app().querySelector("[data-act=view-hole-back]")?.addEventListener("click", () => {
@@ -2378,6 +2617,7 @@ function bindHole(): void {
         if (bar) bar.style.transform = `scaleX(${p})`;
         if (p >= 1) {
           settings.tournamentMode = false;
+          if (active) active.tournamentLegal = false;
           toast("Tournament Mode off");
           render();
           return;
@@ -2539,13 +2779,21 @@ function bindRoundSheet(): void {
     render();
   });
   app().querySelector("[data-act=plays]")?.addEventListener("click", () => {
-    if (settings.tournamentMode) return;
+    if (tournamentOn()) return;
     settings.playsLike = !settings.playsLike;
     persist();
     render();
   });
   app().querySelector(".round-sheet [data-act=trn]")?.addEventListener("click", () => {
-    settings.tournamentMode = !settings.tournamentMode;
+    const next = !tournamentOn();
+    settings.tournamentMode = next;
+    if (active) active.tournamentLegal = next;
+    persist();
+    render();
+  });
+  app().querySelector("[data-act=caddie]")?.addEventListener("click", () => {
+    if (!active) return;
+    active.caddieHud = !active.caddieHud;
     persist();
     render();
   });
@@ -2553,6 +2801,7 @@ function bindRoundSheet(): void {
     el.addEventListener("click", () => {
       settings.sgBenchmark = el.dataset.bench as SgBenchmark;
       persist();
+      keepScroll(".sheet-body");
       render();
     });
   });
@@ -2627,11 +2876,18 @@ function jumpHole(n: number): void {
   approachTarget = null;
   roundSheet = false;
   clubPicker = false;
+  shotSheet = false;
+  shotWaitMap = false;
+  planOpen = false;
+  roundMenu = false;
+  caddiePinSet = false;
+  pinPopover = null;
   clearClubOverride();
   placeShot = false;
   placeFocus = false;
   holePicker = false;
   player = active.mode === "demo" || roundEdit ? { ...teeSpot() } : player;
+  seedCaddieTarget();
   render();
 }
 
@@ -2653,8 +2909,12 @@ function logShot(club: string): void {
   }
   const liveAt = liveGpsActive() && gps && liveFixUsable() ? { lat: gps.lat, lng: gps.lng } : null;
   if (!liveAt && !player) return;
+  logShotAt(club, liveAt ?? { ...player! });
+}
+
+function logShotAt(club: string, start: LatLng): void {
+  if (viewOnly() || !active) return;
   const hs = active.holes[active.currentHole - 1];
-  const start = liveAt ?? { ...player! };
   const lie = swingsOf(hs).length === 0 ? "tee" : detectLie(start, holeData(), course());
   const shot: Shot = {
     id: uid(),
@@ -2673,11 +2933,15 @@ function logShot(club: string): void {
   hs.shots.push(shot);
   renumberHole(hs);
   clubPicker = false;
+  shotSheet = false;
+  shotWaitMap = false;
+  shotDraft = emptyDraft("gps");
   clearClubOverride();
   moveShotId = null;
+  undoShot = { hole: active.currentHole, id: shot.id, club };
   persist();
   render();
-  toast(liveAt ? `Logged ${clubLabel(club)} at GPS` : `Shot ${shot.index} · ${clubLabel(club)} logged`);
+  toastUndo(`${clubLabel(club)} logged`);
 }
 
 function moveShotAt(id: string, at: LatLng): void {
@@ -3519,9 +3783,11 @@ function placeEditedShot(at: LatLng): void {
     end: { ...at },
     origin: { ...at },
     club: userPickedClub
-      ?? (fromShotBar
-        ? suggestedPlacedClub(at, lie, hs)
-        : suggestClub(Math.max(1, yardsBetween(at, hs.pin)), settings.clubs, lie)),
+      ?? (tournamentOn()
+        ? (bagClubs()[0]?.name ?? "7i")
+        : fromShotBar
+          ? suggestedPlacedClub(at, lie, hs)
+          : suggestClub(Math.max(1, yardsBetween(at, hs.pin)), bagClubs(), lie)),
     lie,
     endLie: lie,
     distanceYards: 0,
@@ -3654,7 +3920,7 @@ function commitBuilderShot(end: LatLng): void {
     index: hs.shots.length + 1,
     start,
     end,
-    club: suggestClub(yardsBetween(start, end), settings.clubs, lie),
+    club: suggestClub(yardsBetween(start, end), bagClubs(), lie),
     lie,
     endLie: detectLie(end, h, course()),
     distanceYards: yardsBetween(start, end),
@@ -3974,6 +4240,7 @@ function bindPlayback(round: Round, sg: ReturnType<typeof strokesGainedRound>): 
   app().querySelectorAll<HTMLElement>("[data-bench]").forEach((el) => {
     el.addEventListener("click", () => {
       settings.sgBenchmark = el.dataset.bench as SgBenchmark;
+      keepScroll(".summary-screen", ".drill-body");
       render();
     });
   });
@@ -4000,6 +4267,7 @@ function closeSummarySheet(): void {
   summarySheet = null;
   plotExpand = null;
   plotDetail = "";
+  resetLagState();
   render();
 }
 
@@ -4102,6 +4370,7 @@ function bindSummarySheet(): void {
       if (kind === "fwy" || kind === "gir" || kind === "lag") {
         plotExpand = kind;
         plotDetail = "";
+        keepScroll(".drill-body");
         render();
       }
     });
@@ -4110,6 +4379,7 @@ function bindSummarySheet(): void {
     event.stopPropagation();
     plotExpand = null;
     plotDetail = "";
+    keepScroll(".drill-body");
     render();
   });
   bindPlotDots();
@@ -4122,6 +4392,7 @@ function bindSummarySheet(): void {
     el.addEventListener("click", () => {
       settings.sgBenchmark = el.dataset.bench as SgBenchmark;
       persist();
+      keepScroll(".drill-body");
       render();
     });
   });
@@ -4144,11 +4415,78 @@ function bindPlotDots(): void {
         if (dot) text = `Hole ${dot.hole} · ${dot.club} · ${Math.round(dot.yards)} yd · ${Math.round(dot.proxFt)} ft from pin`;
       } else {
         const dot = analytics.putts.lagLeaves[index];
-        if (dot) text = `Hole ${dot.hole} · ${dot.club} · ${Math.round(dot.feet)} ft · ${dot.made ? "Made" : `${Math.round(dot.leaveFt)} ft from pin`}`;
+        if (dot) {
+          text = lagLeaveCallout(dot);
+          lagCallout = text;
+        }
       }
       plotDetail = text;
       const detail = document.getElementById("plot-detail");
-      if (detail) detail.textContent = text || "Tap a dot for hole, club, distance, and miss";
+      const hint = plotExpand === "lag" ? LAG_PLOT_HINT : "Tap a dot for hole, club, distance, and miss";
+      if (detail) detail.textContent = text || hint;
+    });
+  });
+}
+
+const LAG_PLOT_HINT = "Tap a dot for hole, start distance, leave, and putts";
+
+function lagBucketPillsHtml(): string {
+  return `<div class="lag-buckets" role="group" aria-label="Starting distance">
+        ${([["all", "All"], ["15-25", "15–25 ft"], ["25-40", "25–40 ft"], ["40+", "40+ ft"]] as const).map(([id, label]) => `<button type="button" class="${lagBucket === id ? "on" : ""}" data-lag-bucket="${id}">${label}</button>`).join("")}
+      </div>`;
+}
+
+function lagSummaryHtml(p: RoundAnalytics["putts"]): string {
+  const summary = lagLeaveSummary(visibleLagLeaves(p.lagLeaves));
+  return summary
+    ? `<p class="lag-summary">Avg leave: ${summary.avgLeaveFt.toFixed(1)} ft (${Math.round(summary.pctOfStart * 100)}% of start)</p>`
+    : `<p class="lag-summary">Avg leave: —</p>`;
+}
+
+function setLagBucket(next: LagBucket): void {
+  lagBucket = next;
+  lagCallout = "";
+  plotDetail = "";
+  if (plotExpand === "lag") {
+    keepScroll(".drill-body");
+    render();
+    return;
+  }
+  refreshLagLeaveCard();
+}
+
+function lagCardHtml(p: RoundAnalytics["putts"]): string {
+  return `<section class="drill-card lag-card">
+      <div class="drill-kicker">LAG LEAVE</div>
+      ${lagBucketPillsHtml()}
+      ${lagSummaryHtml(p)}
+      <button class="plot-open" data-expand="lag" aria-label="Expand lag leave">${lagPlotHtml(p.lagLeaves)}</button>
+      <p class="lag-callout" id="lag-callout">${esc(lagCallout || "Tap a dot for start, leave, and putts")}</p>
+    </section>`;
+}
+
+function refreshLagLeaveCard(): void {
+  if (!playbackRound) return;
+  const body = app().querySelector<HTMLElement>(".drill-body");
+  const top = body?.scrollTop ?? 0;
+  const card = app().querySelector(".lag-card");
+  if (!card) return;
+  const analytics = buildRoundAnalytics(playbackRound, getCourse(courses, playbackRound.courseId), settings.sgBenchmark);
+  card.outerHTML = lagCardHtml(analytics.putts);
+  if (body) body.scrollTop = top;
+  bindLagLeave();
+  app().querySelector<HTMLElement>(".lag-card [data-expand]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    plotExpand = "lag";
+    plotDetail = "";
+    keepScroll(".drill-body");
+    render();
+  });
+  if (body) body.scrollTop = top;
+  requestAnimationFrame(() => {
+    if (body) body.scrollTop = top;
+    requestAnimationFrame(() => {
+      if (body) body.scrollTop = top;
     });
   });
 }
@@ -4162,9 +4500,7 @@ function bindLagLeave(): void {
       event.stopPropagation();
       const next = el.dataset.lagBucket;
       if (next === "all" || next === "15-25" || next === "25-40" || next === "40+") {
-        lagBucket = next;
-        lagCallout = "";
-        render();
+        setLagBucket(next);
       }
     });
   });
@@ -4226,7 +4562,7 @@ function fairwayPlotHtml(f: RoundAnalytics["fwy"], expanded = false): string {
   const arcs = scale.arcs.map((yards) => {
     const y = yFor(yards);
     return `<path d="M${(layout.cx - layout.stripHalf).toFixed(1)} ${y.toFixed(1)} Q${layout.cx} ${(y - 16).toFixed(1)} ${(layout.cx + layout.stripHalf).toFixed(1)} ${y.toFixed(1)}" fill="none" stroke="rgba(245,248,251,0.28)" stroke-width="1.2"/>
-      <text x="${layout.cx}" y="${(y - 4).toFixed(1)}" text-anchor="middle" fill="#E8FFF8" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="${font}" font-weight="800">${yards}</text>`;
+      <text x="${(layout.cx - layout.stripHalf - 6).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="end" fill="#E8FFF8" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="${font}" font-weight="800">${yards}</text>`;
   }).join("");
   const scaleMarks = [10, layout.maxOff >= 25 ? 25 : 0].filter((n) => n > 0 && n <= layout.maxOff);
   const guides = scaleMarks.map((yards) => {
@@ -4234,18 +4570,17 @@ function fairwayPlotHtml(f: RoundAnalytics["fwy"], expanded = false): string {
     const right = layout.cx + layout.stripHalf + yards * layout.offPx;
     return `<line x1="${left.toFixed(1)}" y1="28" x2="${left.toFixed(1)}" y2="332" stroke="rgba(245,248,251,0.16)" stroke-width="1"/>
       <line x1="${right.toFixed(1)}" y1="28" x2="${right.toFixed(1)}" y2="332" stroke="rgba(245,248,251,0.16)" stroke-width="1"/>
-      <text x="${(left - 2).toFixed(1)}" y="24" text-anchor="end" fill="#F5B73B" font-size="${font}" font-weight="800">${yards}y</text>
-      <text x="${(right + 2).toFixed(1)}" y="24" text-anchor="start" fill="#FB7185" font-size="${font}" font-weight="800">${yards}y</text>`;
+      <text x="${Math.max(26, left - 2).toFixed(1)}" y="24" text-anchor="end" fill="#F5B73B" font-size="${font}" font-weight="800">${yards}y</text>
+      <text x="${Math.min(374, right + 2).toFixed(1)}" y="24" text-anchor="start" fill="#FB7185" font-size="${font}" font-weight="800">${yards}y</text>`;
   }).join("");
+  const placed = spreadFairwayDots(f.dots, layout, yFor, { minSep: expanded ? 22 : 15, labelGap: expanded ? 9 : 7 });
   const dots = f.dots.map((dot, index) => {
-    const jitter = dot.side === "fairway" ? ((dot.hole % 5) - 2) * 8 : 0;
-    const x = fairwayMissX(dot.side, dot.yardsOff, layout, jitter);
-    const y = yFor(dot.yards);
+    const mark = placed[index];
     const fill = dot.side === "fairway" ? "#2DD4BF" : dot.side === "left" ? "#F5B73B" : "#FB7185";
-    const tag = expanded ? `<text x="${(x + 7).toFixed(1)}" y="${(y - 6 - (index % 3) * 8).toFixed(1)}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
-    return `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${expanded ? 6.5 : 5.2}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
+    const tag = `<text class="plot-dot" data-plot="fwy" data-dot="${index}" x="${mark.labelX.toFixed(1)}" y="${mark.labelY.toFixed(1)}" text-anchor="${mark.anchor}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="${expanded ? 12 : 9}" font-weight="800">H${dot.hole}</text>`;
+    return `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${mark.x.toFixed(1)}" cy="${mark.y.toFixed(1)}" r="${expanded ? 6.5 : 5.2}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
-  return `<svg class="fwy-plot" viewBox="0 0 400 360" role="img" aria-label="Fairway dispersion">
+  return `<svg class="fwy-plot" viewBox="0 0 400 360" style="--plot-aspect: 1.1111" role="img" aria-label="Fairway dispersion">
     <rect x="4" y="16" width="392" height="328" rx="22" fill="#102016"/>
     <path d="M4 16 H${(layout.cx - layout.stripHalf).toFixed(1)} V344 H4 Z" fill="#1a3324"/>
     <path d="M${(layout.cx + layout.stripHalf).toFixed(1)} 16 H396 V344 H${(layout.cx + layout.stripHalf).toFixed(1)} Z" fill="#1a3324"/>
@@ -4263,7 +4598,7 @@ function telemetryGreen(layout: { cx: number; cy: number; ftPx: number }, greenF
   const ringHtml = rings.filter((ft) => ft < greenFt - 1).map((ft) => {
     const r = ft * layout.ftPx;
     return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(232,255,248,0.42)" stroke-width="1"/>
-      <text x="${(layout.cx + 6).toFixed(1)}" y="${(layout.cy - r - 3).toFixed(1)}" fill="rgba(232,255,248,0.78)" font-size="${expanded ? 12 : 10}" font-weight="700">${ft} ft</text>`;
+      <text x="${layout.cx.toFixed(1)}" y="${(layout.cy + r + (expanded ? 14 : 12)).toFixed(1)}" text-anchor="middle" fill="rgba(232,255,248,0.78)" font-size="${expanded ? 12 : 10}" font-weight="700">${ft} ft</text>`;
   }).join("");
   return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${fringeR.toFixed(1)}" fill="#163528"/>
     <circle cx="${layout.cx}" cy="${layout.cy}" r="${greenR.toFixed(1)}" fill="#0f3d2c" stroke="rgba(167,243,208,0.35)" stroke-width="1.2"/>
@@ -4274,12 +4609,23 @@ function telemetryGreen(layout: { cx: number; cy: number; ftPx: number }, greenF
 
 function girPlotHtml(dots: RoundAnalytics["gir"]["dots"], expanded = false): string {
   const layout = girPlotLayout(dots);
+  const rings = [10, 20, 30].filter((ft) => ft < layout.greenFt - 1).map((ft) => ft * layout.ftPx);
+  const placed = spreadRadialMarks(
+    dots.map((dot) => girPlotPoint(dot, layout)),
+    layout.cx,
+    layout.cy,
+    { minSep: expanded ? 34 : 18, ringsPx: rings, labelBand: expanded ? 22 : 18, labelGap: expanded ? 14 : 0, labelSep: expanded ? 26 : 0 },
+  );
+  const labels = expanded
+    ? separateRadialLabels(placed.map((pt) => radialLabelPoint(pt, layout.cx, layout.cy, 13)), 24, 360)
+    : [];
   const marks = dots.map((dot, index) => {
-    const pt = girPlotPoint(dot, layout);
-    const tag = expanded ? `<text x="${(pt.x + 7).toFixed(1)}" y="${(pt.y - 6 - (index % 3) * 8).toFixed(1)}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
+    const pt = placed[index];
+    const label = labels[index] ?? radialLabelPoint(pt, layout.cx, layout.cy, 10);
+    const tag = expanded ? `<text class="plot-dot" data-plot="gir" data-dot="${index}" x="${label.x.toFixed(1)}" y="${Math.min(360, label.y).toFixed(1)}" text-anchor="middle" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
     return `<circle class="plot-dot" data-plot="gir" data-dot="${index}" data-hit="${dot.hit ? "1" : "0"}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
-  return `<svg class="gir-plot" viewBox="0 0 360 360" role="img" aria-label="GIR proximity">
+  return `<svg class="gir-plot" viewBox="0 0 360 372" style="--plot-aspect: 0.9677" role="img" aria-label="GIR proximity">
     ${telemetryGreen(layout, layout.greenFt, [10, 20, 30], expanded)}
     ${marks}
   </svg>`;
@@ -4290,16 +4636,27 @@ function visibleLagLeaves(dots: RoundAnalytics["putts"]["lagLeaves"]): Array<Rou
 }
 
 function lagPlotHtml(dots: RoundAnalytics["putts"]["lagLeaves"], expanded = false): string {
-  const shown = expanded ? dots.map((dot, sourceIndex) => ({ ...dot, sourceIndex })) : visibleLagLeaves(dots);
+  const shown = visibleLagLeaves(dots);
   const layout = lagPlotLayout(shown);
   const greenFt = 164 / Math.max(0.01, layout.ftPx);
+  const rings = [3, 6, 10].filter((ft) => ft < greenFt - 1).map((ft) => ft * layout.ftPx);
+  const placed = spreadRadialMarks(
+    shown.map((dot) => lagDotPx(dot, layout)),
+    layout.cx,
+    layout.cy,
+    { minSep: expanded ? 16 : 14, ringsPx: rings, labelBand: expanded ? 18 : 14, labelGap: expanded ? 16 : 0, labelSep: expanded ? 18 : 14 },
+  );
+  const labels = expanded
+    ? separateRadialLabels(placed.map((pt) => radialLabelPoint(pt, layout.cx, layout.cy, 13)), 24)
+    : [];
   const marks = shown.map((dot, index) => {
-    const pt = lagDotPx(dot, layout);
+    const pt = placed[index];
+    const label = labels[index] ?? radialLabelPoint(pt, layout.cx, layout.cy, 10);
     const fill = dot.made ? "#2DD4BF" : dot.feet >= 40 ? "#FB7185" : dot.feet >= 25 ? "#F5B73B" : "#7DD3FC";
-    const tag = expanded ? `<text x="${(pt.x + 7).toFixed(1)}" y="${(pt.y - 6 - (index % 3) * 8).toFixed(1)}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
+    const tag = expanded ? `<text class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" x="${label.x.toFixed(1)}" y="${label.y.toFixed(1)}" text-anchor="middle" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
     return `<circle class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
-  return `<svg class="lag-plot" viewBox="0 0 360 360" role="img" aria-label="Putting lag leave">
+  return `<svg class="lag-plot" viewBox="0 0 360 360" style="--plot-aspect: 1" role="img" aria-label="Putting lag leave">
     ${telemetryGreen(layout, greenFt, [3, 6, 10], expanded)}
     ${marks}
   </svg>`;
@@ -4308,11 +4665,16 @@ function lagPlotHtml(dots: RoundAnalytics["putts"]["lagLeaves"], expanded = fals
 function plotOverlayHtml(analytics: RoundAnalytics): string {
   const title = plotExpand === "fwy" ? "Fairway Dispersion" : plotExpand === "gir" ? "GIR Proximity" : "Lag Leave";
   const plot = plotExpand === "fwy" ? fairwayPlotHtml(analytics.fwy, true) : plotExpand === "gir" ? girPlotHtml(analytics.gir.dots, true) : lagPlotHtml(analytics.putts.lagLeaves, true);
-  return `<div class="plot-overlay" role="dialog" aria-label="${title}">
+  const lag = plotExpand === "lag";
+  const footer = lag
+    ? (plotDetail || lagCallout || LAG_PLOT_HINT)
+    : (plotDetail || "Tap a dot for hole, club, distance, and miss");
+  return `<div class="plot-overlay${lag ? " lag-overlay" : ""}" role="dialog" aria-label="${title}">
     <button class="plot-close" data-act="plot-close" aria-label="Close">× Close</button>
     <h2>${title}</h2>
+    ${lag ? `<div class="plot-lag-tools">${lagBucketPillsHtml()}${lagSummaryHtml(analytics.putts)}</div>` : ""}
     <div class="plot-stage">${plot}</div>
-    <p class="plot-detail" id="plot-detail">${esc(plotDetail || "Tap a dot for hole, club, distance, and miss")}</p>
+    <p class="plot-detail" id="plot-detail">${esc(footer)}</p>
   </div>`;
 }
 
@@ -4399,20 +4761,7 @@ function puttSheetHtml(a: RoundAnalytics): string {
       </div>
       ${p.three === 0 ? `<span class="zero-three">Zero 3-putts</span>` : ""}
     </section>
-    <section class="drill-card lag-card">
-      <div class="drill-kicker">LAG LEAVE</div>
-      <div class="lag-buckets" role="group" aria-label="Starting distance">
-        ${([["all", "All"], ["15-25", "15–25 ft"], ["25-40", "25–40 ft"], ["40+", "40+ ft"]] as const).map(([id, label]) => `<button type="button" class="${lagBucket === id ? "on" : ""}" data-lag-bucket="${id}">${label}</button>`).join("")}
-      </div>
-      ${(() => {
-        const summary = lagLeaveSummary(visibleLagLeaves(p.lagLeaves));
-        return summary
-          ? `<p class="lag-summary">Avg leave: ${summary.avgLeaveFt.toFixed(1)} ft (${Math.round(summary.pctOfStart * 100)}% of start)</p>`
-          : `<p class="lag-summary">Avg leave: —</p>`;
-      })()}
-      <button class="plot-open" data-expand="lag" aria-label="Expand lag leave">${lagPlotHtml(p.lagLeaves)}</button>
-      <p class="lag-callout" id="lag-callout">${esc(lagCallout || "Tap a dot for start, leave, and putts")}</p>
-    </section>
+    ${lagCardHtml(p)}
     <section class="drill-card">
       <div class="drill-kicker">MAKE % BY DISTANCE</div>
       ${p.buckets.map((b) => `<div class="make-row"><span>${esc(b.label)}</span><div class="make-track"><i style="width:${b.width}%"></i></div><strong>${esc(b.makePct)}</strong></div><small class="note">${esc(b.ratio)} holed</small>${b.lag ? `<p class="lag-note">Avg lag proximity: ${esc(b.lag)}</p>` : ""}`).join("")}
@@ -4529,6 +4878,7 @@ function renderSingleShot(round: Round): void {
   const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
   map = new HoleMap({ canvas });
   map.resize();
+  map.invalidateSize({ animate: false, pan: false });
   map.setScene({
     course: c,
     hole,
@@ -4947,6 +5297,7 @@ function renderTracer(round: Round): void {
   const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
   map = new HoleMap({ canvas });
   map.resize();
+  map.invalidateSize({ animate: false, pan: false });
   const frame = tracerFramePad();
   map.setScene({
     course: c,
@@ -5194,4 +5545,1044 @@ function advanceTracer(round: Round, dt: number): void {
       }
     }
   }
+}
+
+
+function importHashBook(): void {
+  if (!location.hash.includes("yb=")) return;
+  const imported = importSharedBook(location.hash, books);
+  if (!imported) return;
+  if (!courses.some((courseItem) => courseItem.id === imported.courseId)) return;
+  books.push(imported);
+  saveBooks(books);
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
+  toast(`Imported ${imported.name}`);
+}
+
+function toastUndo(msg: string): void {
+  document.querySelector(".toast")?.remove();
+  const el = document.createElement("div");
+  el.className = "toast undo";
+  el.innerHTML = `<span>${esc(msg)}</span><button type="button" data-act="undo-shot">Undo</button>`;
+  document.body.appendChild(el);
+  el.querySelector("[data-act=undo-shot]")?.addEventListener("click", () => undoLastShot());
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.remove(), 4000);
+}
+
+function undoLastShot(): void {
+  if (!active || !undoShot) return;
+  const hs = active.holes[undoShot.hole - 1];
+  if (!hs) return;
+  if (undoShot.id === "putt") {
+    hs.putts = Math.max(0, hs.putts - 1);
+    const putts = loggedPutts(hs);
+    const last = putts.at(-1);
+    if (last) hs.shots = hs.shots.filter((shot) => shot.id !== last.id);
+    relinkPuttShots(hs);
+  } else {
+    hs.shots = hs.shots.filter((shot) => shot.id !== undoShot!.id);
+    renumberHole(hs);
+  }
+  undoShot = null;
+  document.querySelector(".toast")?.remove();
+  persist();
+  render();
+}
+
+function openShotSheet(): void {
+  if (viewOnly() || holeEdit) return;
+  shotSheet = true;
+  shotWaitMap = false;
+  planOpen = false;
+  roundMenu = false;
+  const gpsReady = !liveGpsActive() || liveFixUsable();
+  shotDraft = emptyDraft(gpsReady ? "gps" : "map");
+  render();
+}
+
+function shotSheetHtml(): string {
+  const holeNo = active?.currentHole ?? 1;
+  const clubs = bagClubs().slice(0, 15);
+  const tiles = clubs.map((club) => `<button class="shot-tile ${shotDraft.club === club.name ? "on" : ""}" data-shot-club="${esc(club.name)}">${esc(club.name)}</button>`).join("");
+  return `<div class="sheet-scrim-v18" data-act="close-shot"></div>
+    <section class="shot-sheet" role="dialog" aria-label="Log shot">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="shot-head">
+        <h2>Log Shot · Hole ${holeNo}</h2>
+        <div class="shot-src" role="group" aria-label="Shot location">
+          <button class="${shotDraft.source === "gps" ? "on" : ""}" data-shot-src="gps">GPS</button>
+          <button class="${shotDraft.source === "map" ? "on" : ""}" data-shot-src="map">Tap Map</button>
+        </div>
+      </div>
+      <p class="shot-hint">Tap a club to log & return to map · Tap Map to spot from outside the ropes</p>
+      <div class="shot-grid">${tiles}<button class="shot-tile putt" data-shot-club="Putt">⚑ Putt</button></div>
+      <button class="shot-cancel" data-act="close-shot">Cancel · or tap outside</button>
+    </section>`;
+}
+
+function bindShotSheet(): void {
+  app().querySelectorAll<HTMLElement>("[data-act=close-shot]").forEach((el) => {
+    el.addEventListener("click", () => {
+      shotSheet = false;
+      shotWaitMap = false;
+      shotDraft = emptyDraft("gps");
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-shot-src]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const source = (el.dataset.shotSrc === "map" ? "map" : "gps") as ShotSource;
+      shotDraft = chooseSource(shotDraft, source);
+      if (source === "map") {
+        shotSheet = false;
+        shotWaitMap = true;
+      }
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-shot-club]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const club = el.dataset.shotClub || "7i";
+      if (club === "Putt") {
+        bumpPutts(1);
+        undoShot = { hole: active?.currentHole ?? 1, id: "putt", club: "Putt" };
+        shotSheet = false;
+        render();
+        toastUndo("Putt logged");
+        return;
+      }
+      shotDraft = chooseClub(shotDraft, club);
+      if (shotDraft.source === "gps") {
+        if (liveGpsActive() && !liveFixUsable()) {
+          shotDraft = chooseSource(shotDraft, "map");
+          shotSheet = false;
+          shotWaitMap = true;
+          render();
+          return;
+        }
+        logShot(club);
+        return;
+      }
+      if (shotDraftReady(shotDraft, false) && shotDraft.spot) {
+        logShotAt(club, shotDraft.spot);
+        return;
+      }
+      shotSheet = false;
+      shotWaitMap = true;
+      render();
+    });
+  });
+}
+
+function carryClubs(): { name: string; clubs: ReturnType<typeof carryChart> } {
+  const profile = profileById(profiles, active?.profileId ?? startProfileId);
+  return { name: profile?.name ?? "Default", clubs: carryChart(profile?.clubs ?? settings.clubs) };
+}
+
+function planDrawerHtml(): string {
+  const book = activeBook();
+  const plan = planFor(book, active?.currentHole ?? 1);
+  const chart = carryClubs();
+  const preview = chart.clubs.slice(-4).map((club) => `${club.name} ${club.carry}`).join(" · ");
+  const miss = plan.safeMiss === "L" ? "◀ LEFT" : plan.safeMiss === "R" ? "RIGHT ▶" : plan.safeMiss ? plan.safeMiss.toUpperCase() : "";
+  return `<div class="sheet-scrim-v18" data-act="close-plan"></div>
+    <p class="tap-close" style="position:absolute;left:0;right:0;bottom:min(62%,460px);text-align:center;z-index:8">Tap outside to close</p>
+    <section class="plan-sheet" role="dialog" aria-label="Plan">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="plan-head">
+        <div class="plan-tabs">
+          <button class="plan-tab ${planTab === "plan" ? "on" : ""}" data-plan-tab="plan">Hole Plan</button>
+          <button class="plan-tab ${planTab === "carry" ? "on" : ""}" data-plan-tab="carry">Carry Chart · ${esc(chart.name)}</button>
+        </div>
+        <span class="shot-hint">Static ref · No recs</span>
+      </div>
+      ${planTab === "carry" ? carryTableHtml(chart) : `
+        <div class="plan-card"><div class="lbl">TEE TARGET</div><strong>${esc(plan.teeTarget || "No notes for this hole")}</strong>${plan.teeTargetNote ? `<p>${esc(plan.teeTargetNote)}</p>` : ""}</div>
+        <div class="plan-card"><div class="lbl">SAFE MISS</div><div class="safe-miss-line">${miss ? `<span class="safe-chip">${esc(miss)}</span>` : ""}<p>${esc(plan.safeMissNote || "No safe-miss note")}</p></div></div>
+        <div class="plan-card"><div class="lbl">GREEN NOTE</div><strong>${esc(plan.greenNote || "No green note")}</strong></div>
+        <button class="carry-strip plan-card" data-plan-tab="carry"><span><b>Carry Chart · ${esc(chart.name)}</b><small>STATIC · NO RECS</small></span><span>${esc(preview || "Add carry yardages")} ›</span></button>
+      `}
+      <div class="plan-links">
+        <button data-act="scorecard">Scorecard</button>
+        <button data-act="round-menu">Round</button>
+      </div>
+    </section>`;
+}
+
+function carryTableHtml(chart: { name: string; clubs: ReturnType<typeof carryChart> }): string {
+  if (!chart.clubs.length) {
+    return `<div class="plan-card"><strong>No carry chart for this player</strong><p>Add in profile</p><button class="menu-row" data-act="profiles">Add in profile</button></div>`;
+  }
+  return `<div class="carry-table">${chart.clubs.map((club) => `<div class="carry-row"><span>${esc(club.name)}</span><strong>${club.carry}</strong></div>`).join("")}</div>`;
+}
+
+function bindPlanDrawer(): void {
+  app().querySelector("[data-act=close-plan]")?.addEventListener("click", () => {
+    planOpen = false;
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-plan-tab]").forEach((el) => {
+    el.addEventListener("click", () => {
+      planTab = el.dataset.planTab === "carry" ? "carry" : "plan";
+      planOpen = true;
+      render();
+    });
+  });
+  app().querySelector(".plan-sheet [data-act=scorecard]")?.addEventListener("click", () => {
+    planOpen = false;
+    screen = "scorecard";
+    render();
+  });
+  app().querySelector(".plan-sheet [data-act=round-menu]")?.addEventListener("click", () => {
+    planOpen = false;
+    roundMenu = true;
+    render();
+  });
+  app().querySelector("[data-act=profiles]")?.addEventListener("click", () => {
+    screen = "profiles";
+    render();
+  });
+}
+
+function roundMenuHtml(): string {
+  return `<div class="sheet-scrim-v18" data-act="close-menu"></div>
+    <section class="round-menu" role="dialog" aria-label="Round">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <button class="menu-row" data-act="scorecard">Scorecard</button>
+      <button class="menu-row" data-act="settings">Round Settings</button>
+      <button class="menu-row" data-act="toggle-caddie">${active?.caddieHud ? "Use standard HUD" : "Use Caddie HUD"}</button>
+      <button class="menu-row" data-act="finish-round">End Round</button>
+    </section>`;
+}
+
+function bindRoundMenu(): void {
+  app().querySelector("[data-act=close-menu]")?.addEventListener("click", () => {
+    roundMenu = false;
+    render();
+  });
+  app().querySelector(".round-menu [data-act=scorecard]")?.addEventListener("click", () => {
+    roundMenu = false;
+    screen = "scorecard";
+    render();
+  });
+  app().querySelector(".round-menu [data-act=settings]")?.addEventListener("click", () => {
+    roundMenu = false;
+    roundSheet = true;
+    render();
+  });
+  app().querySelector("[data-act=toggle-caddie]")?.addEventListener("click", () => {
+    if (!active) return;
+    active.caddieHud = !active.caddieHud;
+    roundMenu = false;
+    render();
+  });
+  app().querySelector(".round-menu [data-act=finish-round]")?.addEventListener("click", () => askFinishRound());
+}
+
+function holePins(hole: number): BookPin[] {
+  return activeBook()?.pins.filter((pin) => pin.hole === hole) ?? [];
+}
+
+function pinOrigin(): LatLng {
+  if (screen === "scout") return selectedTeePoint(course().holes[scoutHole - 1], course().teeSets, prefs.teeId);
+  return player ?? teeSpot();
+}
+
+function paintMapOverlays(): void {
+  const host = document.querySelector<HTMLElement>(".caddie-shell, .scout-screen, .map-pane");
+  if (!host || !map) return;
+  host.querySelectorAll(".book-pin, .pin-pop, .target-chip, .crosshair").forEach((node) => node.remove());
+  const holeNo = screen === "scout" ? scoutHole : active?.currentHole ?? 1;
+  const pins = holePins(holeNo);
+  const origin = pinOrigin();
+  const width = host.clientWidth || 500;
+  const sides = labelSides(pins.map((pin) => {
+    const pt = map!.project(pin.at);
+    return { id: pin.id, x: pt.x, y: pt.y };
+  }), width);
+  if (target && screen === "hole") {
+    const aim = map.project(target);
+    for (const pin of pins) {
+      const pt = map.project(pin.at);
+      if (Math.hypot(pt.x - aim.x, pt.y - aim.y) < 120) sides[pin.id] = aim.x >= pt.x ? "left" : "right";
+    }
+  }
+  for (const pin of pins) {
+    const pt = map.project(pin.at);
+    const yards = Math.round(yardsBetween(origin, pin.at));
+    const side = sides[pin.id] ?? "right";
+    const el = document.createElement("div");
+    el.className = `book-pin ${pin.kind}${side === "left" ? " flip" : ""}`;
+    el.style.left = `${pt.x}px`;
+    el.style.top = `${pt.y}px`;
+    el.innerHTML = `<button class="dot" data-pin="${esc(pin.id)}" aria-label="${esc(pinChipLabel(pin.kind, yards, pin.note))}"></button>
+      <button class="chip" data-pin="${esc(pin.id)}">${esc(pinChipLabel(pin.kind, yards))}${pin.note.trim() ? `<i class="note-dot"></i>` : ""}</button>`;
+    host.appendChild(el);
+  }
+  if (target && screen === "hole" && player) {
+    const pt = map.project(target);
+    const chip = document.createElement("div");
+    chip.className = "target-chip";
+    const crowded = pins.some((pin) => {
+      const pinPt = map!.project(pin.at);
+      return Math.hypot(pinPt.x - pt.x, pinPt.y - pt.y) < 130;
+    });
+    chip.classList.toggle("above", crowded);
+    chip.classList.toggle("left", !crowded && pt.x + 156 >= width);
+    chip.style.left = `${pt.x}px`;
+    chip.style.top = `${pt.y}px`;
+    const yards = Math.round(yardsBetween(player, target));
+    const lateral = Math.round(Math.abs(lateralCrossMeters(player, currentPin(), target)) * 1.0936133);
+    const side = lateralMissSide(player, currentPin(), target);
+    chip.textContent = `${yards} yd · ${lateral} ${side}`;
+    host.appendChild(chip);
+  }
+  if (pinPopover) {
+    const pin = pins.find((item) => item.id === pinPopover);
+    if (pin) {
+      const pt = map.project(pin.at);
+      const pop = document.createElement("div");
+      pop.className = "pin-pop";
+      pop.style.left = `${Math.min(width - 180, Math.max(8, pt.x + 18))}px`;
+      pop.style.top = `${Math.max(8, pt.y - 78)}px`;
+      pop.innerHTML = `<strong>${esc(pinChipLabel(pin.kind, Math.round(yardsBetween(origin, pin.at))))}</strong><div>${esc(pin.note || "No note")}</div>`;
+      host.appendChild(pop);
+    }
+  }
+  if (crosshairAt && screen === "scout") {
+    const cross = document.createElement("div");
+    cross.className = "crosshair";
+    cross.style.left = `${crosshairAt.x}px`;
+    cross.style.top = `${crosshairAt.y}px`;
+    host.appendChild(cross);
+  }
+  bindPinOverlay(host);
+}
+
+function bindPinOverlay(host: HTMLElement): void {
+  host.querySelectorAll<HTMLElement>("[data-pin]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const id = el.dataset.pin!;
+      if (pinDragMoved) {
+        pinDragMoved = false;
+        return;
+      }
+      if (screen === "scout") {
+        scoutEditId = scoutEditId === id ? null : id;
+        render();
+        app().querySelector<HTMLElement>("[data-edit-note]")?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      pinPopover = pinPopover === id ? null : id;
+      paintMapOverlays();
+    });
+    el.addEventListener("pointerdown", (event) => startPinDrag(event, el.dataset.pin!));
+  });
+}
+
+let pinDragMoved = false;
+
+function startPinDrag(event: PointerEvent, id: string): void {
+  if (!map) return;
+  const book = activeBook();
+  if (!book || book.shared) return;
+  const pin = book.pins.find((item) => item.id === id);
+  if (!pin) return;
+  pinDragMoved = false;
+  const originX = event.clientX;
+  const originY = event.clientY;
+  const move = (ev: PointerEvent) => {
+    if (!pinDragMoved && Math.hypot(ev.clientX - originX, ev.clientY - originY) < 8) return;
+    pinDragMoved = true;
+    const canvas = document.querySelector("canvas");
+    if (!canvas || !map) return;
+    const rect = canvas.getBoundingClientRect();
+    pin.at = map.unproject(ev.clientX - rect.left, ev.clientY - rect.top);
+    paintMapOverlays();
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    const moved = pinDragMoved;
+    window.setTimeout(() => {
+      pinDragMoved = false;
+    }, 0);
+    if (!moved) return;
+    book.updatedAt = Date.now();
+    persist();
+    paintMapOverlays();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+function renderCaddieHole(): void {
+  if (!active) return;
+  seedCaddieTarget();
+  const h = holeData();
+  const hs = active.holes[h.number - 1];
+  const yards = holeYardage(h, active.teeId);
+  app().innerHTML = `
+    <div class="caddie-shell">
+      <canvas id="hole-canvas" aria-label="Hole map"></canvas>
+      <button class="caddie-pill" data-act="round-menu" aria-label="Hole ${h.number}, Par ${hs.par}, ${yards} yards${tournamentOn() ? ", Tournament Legal" : ""}">
+        <strong>Hole ${h.number}</strong>
+        <span>Par ${hs.par} · ${yards} yd</span>
+        ${tournamentOn() ? `<span class="trn-badge">TOURNAMENT<br>USGA 4.3</span>` : ""}
+      </button>
+      <div class="caddie-yards" id="caddie-yards"></div>
+      ${shotWaitMap ? `<div class="map-wait">${shotDraft.club ? `Tap the map to log ${esc(shotDraft.club)}` : "Tap the spot, then pick a club"}</div>` : ""}
+      <div class="caddie-dock">
+        <button data-act="plan">Plan</button>
+        <button class="shot-cta" data-act="shot">+ Shot</button>
+        <div class="hole-stepper">
+          <button data-act="prev" aria-label="Previous hole">‹</button>
+          <strong>H${h.number}</strong>
+          <button data-act="next" aria-label="Next hole">›</button>
+        </div>
+      </div>
+      ${shotSheet ? shotSheetHtml() : ""}
+      ${planOpen ? planDrawerHtml() : ""}
+      ${roundMenu ? roundMenuHtml() : ""}
+      ${roundSheet ? roundSettingsHtml() : ""}
+    </div>`;
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({
+    canvas,
+    onChange: () => {
+      player = map?.getPlayer() ?? player;
+      target = map?.getTarget() ?? null;
+      const movedPin = map?.getPin();
+      if (movedPin && active) {
+        const before = currentPin();
+        if (yardsBetween(before, movedPin) > 0.4) caddiePinSet = true;
+        pinOverride = movedPin;
+        active.holes[active.currentHole - 1].pin = movedPin;
+      }
+      updateCaddieHud();
+      paintMapOverlays();
+    },
+    onPlaceShot: (at) => onMapPlaceTap(at),
+    onView: () => paintMapOverlays(),
+    onImagery: () => undefined,
+  });
+  map.resize();
+  if (!player) player = { ...teeSpot(h) };
+  syncMap(true);
+  updateCaddieHud();
+  paintMapOverlays();
+  bindCaddieHole();
+  if (liveGpsActive()) startGps();
+  else stopGps();
+  canvas.addEventListener("click", () => {
+    if (pinPopover) {
+      pinPopover = null;
+      paintMapOverlays();
+    }
+  });
+}
+
+function updateCaddieHud(): void {
+  if (!map || !active) return;
+  const hud = map.hud();
+  const box = document.getElementById("caddie-yards");
+  if (!hud || !box) return;
+  const units = settings.units;
+  const pinYards = caddiePinSet && player ? Math.round(yardsBetween(player, currentPin())) : null;
+  box.innerHTML = `
+    <div class="lbl">BACK</div><div class="bf">${formatYards(hud.back, units)}</div>
+    <div class="lbl">MID</div><div class="mid">${formatYards(hud.middle, units)}</div>
+    <div class="lbl">FRONT</div><div class="bf">${formatYards(hud.front, units)}</div>
+    ${pinYards == null ? "" : `<button class="pin-row" data-act="clear-pin"><b>${pinYards}</b><small>PIN</small><small>TAPPED</small></button>`}`;
+  box.querySelector("[data-act=clear-pin]")?.addEventListener("click", () => {
+    if (!active) return;
+    const hole = holeData();
+    active.holes[active.currentHole - 1].pin = { ...hole.pin };
+    pinOverride = null;
+    caddiePinSet = false;
+    syncMap();
+    updateCaddieHud();
+  });
+  paintMapOverlays();
+}
+
+function bindCaddieHole(): void {
+  app().querySelector("[data-act=plan]")?.addEventListener("click", () => {
+    planOpen = true;
+    planTab = "plan";
+    shotSheet = false;
+    render();
+  });
+  app().querySelector("[data-act=shot]")?.addEventListener("click", () => openShotSheet());
+  app().querySelector("[data-act=prev]")?.addEventListener("click", () => changeHole(-1));
+  app().querySelector("[data-act=next]")?.addEventListener("click", () => changeHole(1));
+  app().querySelector("[data-act=round-menu]")?.addEventListener("click", () => {
+    roundMenu = true;
+    render();
+  });
+  bindShotSheet();
+  bindPlanDrawer();
+  bindRoundMenu();
+  bindRoundSheet();
+}
+
+function renderStartSheet(): void {
+  const c = getCourse(courses, prefs.courseId);
+  const t = getTee(c, prefs.teeId);
+  const courseBooks = booksForCourse(books, c.id);
+  const profileButtons = [{ id: "default", name: "Default" }, ...profiles.map((profile) => ({ id: profile.id, name: profile.name }))];
+  app().innerHTML = `
+    <main class="start-screen">
+      <header class="start-head">
+        <button class="start-x" data-act="close-start" aria-label="Close">✕</button>
+        <div>
+          <h1>Start Round</h1>
+          <p>${esc(c.displayName)}</p>
+        </div>
+      </header>
+      <div class="start-cards">
+        <section class="start-card">
+          <div class="start-kicker"><span>Tee Box</span><b>${esc(teeShortName(t))} · ${t.totalYardage.toLocaleString()} yd</b></div>
+          <div class="start-seg" role="group" aria-label="Tee box">
+            ${c.teeSets.map((teeSet) => `<button class="${teeSet.id === prefs.teeId ? "on" : ""}" data-start-tee="${esc(teeSet.id)}"><i style="background:${teeDotColor(teeSet)}"></i>${esc(teeShortName(teeSet))}</button>`).join("")}
+          </div>
+        </section>
+        <div class="start-kicker"><span>PLAYER PROFILE · OPTIONAL</span><button class="book-actions" data-act="profiles" style="min-height:44px;border:0;background:transparent;color:#2dd4bf;font-weight:800">Profiles</button></div>
+        <section class="start-card">
+          <div class="start-seg profiles" role="group" aria-label="Player profile">
+            ${profileButtons.map((profile) => `<button class="${(startProfileId ?? "default") === profile.id ? "on" : ""}" data-start-profile="${esc(profile.id)}">${esc(profile.name)}</button>`).join("")}
+          </div>
+          <p class="start-help">Optional — never blocks play or yardage books</p>
+        </section>
+        <div class="start-kicker"><span>YARDAGE BOOK</span><span>${courseBooks.length ? `${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} · Auto-selected when only 1 exists` : "Optional"}</span></div>
+        <section class="start-card">
+          ${courseBooks.length ? courseBooks.map((book) => `
+            <button class="book-row ${startBookId === book.id ? "on" : ""}" data-start-book="${esc(book.id)}">
+              <i class="book-radio"></i>
+              <span><strong>${esc(book.name)}</strong><small>${holesCovered(book)} holes · ${book.shared ? "Shared with you" : `${pinCount(book)} pins`}</small></span>
+              ${startBookId === book.id ? `<span class="book-selected">SELECTED</span>` : book.shared ? `<span>☺</span>` : ""}
+            </button>`).join("") : `<button class="book-row" data-act="yardage-book"><i class="book-radio"></i><span><strong>No yardage book · Scout one</strong><small>Optional — never blocks Start</small></span></button>`}
+        </section>
+        <div class="start-kicker"><span>ROUND MODE</span></div>
+        <section class="start-card">
+          <button class="mode-row" data-act="toggle-caddie">
+            <span><strong>Caddie HUD</strong><small>Ultra-clean map + hole notes · Suggested for books</small></span>
+            <span class="switch ${startCaddie ? "on" : ""}"><i></i></span>
+          </button>
+          <button class="mode-row" data-act="toggle-trn">
+            <span><strong>Tournament Legal <em>USGA 4.3</em></strong><small>Strips wind, slope & club recommendations</small></span>
+            <span class="switch gold ${startTournament ? "on" : ""}"><i></i></span>
+          </button>
+        </section>
+      </div>
+      <button class="start-cta" data-act="confirm-start">Start Round →</button>
+    </main>`;
+  app().querySelector("[data-act=close-start]")?.addEventListener("click", () => {
+    screen = "setup";
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-start-tee]").forEach((el) => {
+    el.addEventListener("click", () => {
+      prefs.teeId = el.dataset.startTee || prefs.teeId;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-start-profile]").forEach((el) => {
+    el.addEventListener("click", () => {
+      startProfileId = el.dataset.startProfile === "default" ? null : el.dataset.startProfile || null;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-start-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      startBookId = el.dataset.startBook || null;
+      render();
+    });
+  });
+  app().querySelector("[data-act=toggle-caddie]")?.addEventListener("click", () => {
+    startCaddie = !startCaddie;
+    startPrefs[prefs.courseId] = { ...(startPrefs[prefs.courseId] ?? {}), caddieHud: startCaddie, caddieTouched: true };
+    render();
+  });
+  app().querySelector("[data-act=toggle-trn]")?.addEventListener("click", () => {
+    startTournament = !startTournament;
+    render();
+  });
+  app().querySelector("[data-act=confirm-start]")?.addEventListener("click", () => requestStartRound());
+  app().querySelector("[data-act=yardage-book]")?.addEventListener("click", () => openScout());
+  app().querySelector("[data-act=profiles]")?.addEventListener("click", () => {
+    screen = "profiles";
+    render();
+  });
+}
+
+function openScout(): void {
+  let book = books.find((item) => item.id === (startBookId ?? startPrefs[prefs.courseId]?.bookId)) ?? booksForCourse(books, prefs.courseId)[0];
+  if (!book) {
+    book = createBook(prefs.courseId, "My Yardage Book", books);
+    books.push(book);
+  }
+  scoutBookId = book.id;
+  startBookId = book.id;
+  scoutHole = 1;
+  scoutTool = "pin";
+  scoutKind = null;
+  scoutNote = "";
+  scoutPending = null;
+  scoutEditId = null;
+  scoutMenu = null;
+  screen = "scout";
+  stopGps();
+  render();
+}
+
+function scoutHoleData(): HoleData {
+  return course().holes[scoutHole - 1];
+}
+
+function renderScout(): void {
+  const book = activeBook();
+  const hole = scoutHoleData();
+  const plan = planFor(book, scoutHole);
+  const pins = holePins(scoutHole);
+  app().innerHTML = `
+    <div class="scout-screen">
+      <canvas id="hole-canvas" aria-label="Scout map"></canvas>
+      <div class="scout-head">
+        <button class="scout-exit" data-act="exit-scout">‹ Exit</button>
+        <div><strong>Scout · Hole ${scoutHole}</strong><span>${esc(book?.name ?? "Yardage Book")} · No round started</span></div>
+      </div>
+      <div class="scout-work">
+        <div class="scout-tools">
+          <button class="scout-tool ${scoutTool === "pin" ? "on" : ""}" data-scout-tool="pin">Drop Pin</button>
+          <button class="scout-tool ${scoutTool === "plan" ? "on" : ""}" data-scout-tool="plan">Hole Plan</button>
+          <button class="scout-tool ${scoutTool === "books" ? "on" : ""}" data-scout-tool="books">Books / Share</button>
+          <button class="scout-more" data-scout-tool="menu" aria-label="Course menu">⋯</button>
+        </div>
+        ${scoutBodyHtml(book, plan, pins)}
+      </div>
+    </div>`;
+  const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
+  map = new HoleMap({
+    canvas,
+    onHoleTap: (_point, screenPt) => onScoutMapTap(screenPt),
+    onView: () => paintMapOverlays(),
+    onChange: () => paintMapOverlays(),
+  });
+  map.resize();
+  const tee = selectedTeePoint(hole, course().teeSets, prefs.teeId);
+  map.setScene({
+    course: course(),
+    hole,
+    pin: hole.pin,
+    player: tee,
+    target: null,
+    mode: settings.mapMode,
+    demoDrag: false,
+    fit: true,
+    frameTop: 78,
+    frameBottom: Math.round((canvas.parentElement?.clientHeight ?? 640) * 0.48),
+    view: "hole",
+    pinEdit: false,
+    scoutTap: true,
+    placeHold: false,
+  });
+  paintMapOverlays();
+  bindScout(canvas);
+}
+
+function scoutBodyHtml(book: YardageBook | null, plan: HolePlan, pins: BookPin[]): string {
+  if (scoutMenu === "sheet") return pinSheetHtml();
+  if (scoutMenu === "holes") {
+    return `<div class="pin-kinds">${Array.from({ length: 18 }, (_, i) => `<button class="pin-kind ${scoutHole === i + 1 ? "on carry" : ""}" data-scout-hole="${i + 1}">${i + 1}</button>`).join("")}</div>`;
+  }
+  if (scoutTool === "menu" || scoutMenu === "root") {
+    return `<button class="menu-row" data-act="pin-sheet">Pin Sheet (18 holes)</button>
+      <button class="menu-row" data-act="hole-list">Hole list</button>
+      <p class="start-help">Course menu holds the optional 18-hole Pin Sheet</p>`;
+  }
+  if (scoutTool === "books") return booksShareHtml();
+  if (scoutTool === "plan") {
+    const locked = Boolean(book?.shared);
+    return `<div class="start-kicker"><span>HOLE PLAN · HOLE ${scoutHole}</span><span>${locked ? "Shared book" : "Saves automatically"}</span></div>
+      <input class="plan-input" data-plan="teeTarget" value="${esc(plan.teeTarget)}" placeholder="Tee Target" ${locked ? "disabled" : ""} />
+      <div class="safe-row">${(["L", "R", "Short", "Long"] as SafeMiss[]).map((miss) => `<button class="${plan.safeMiss === miss ? "on" : ""}" data-safe="${miss}" ${locked ? "disabled" : ""}>${miss}</button>`).join("")}</div>
+      <input class="plan-input" data-plan="greenNote" value="${esc(plan.greenNote)}" placeholder="Green Note" ${locked ? "disabled" : ""} />`;
+  }
+  const edit = pins.find((pin) => pin.id === scoutEditId);
+  return `${edit ? `<div class="pin-edit">
+      <div class="start-kicker"><span>EDIT PIN</span><span>${esc(pinChipLabel(edit.kind, null, edit.note))}</span></div>
+      <div class="book-actions">
+        <button data-edit-kind="carry">Carry</button><button data-edit-kind="layup">Layup</button><button data-edit-kind="avoid">Avoid</button>
+        <button data-act="delete-pin">Delete</button>
+      </div>
+      <input class="scout-input" data-edit-note value="${esc(edit.note)}" placeholder="Note" />
+    </div>` : ""}
+    <div class="start-kicker"><span>DROP PIN</span><span>${pins.length} pin${pins.length === 1 ? "" : "s"} on this hole</span></div>
+    ${book?.shared ? `<p class="start-help">Shared book · Duplicate to Edit</p><button class="menu-row" data-act="dup-book">Duplicate to Edit</button>` : ""}
+    <div class="pin-kinds">
+      <button class="pin-kind carry ${scoutKind === "carry" ? "on" : ""}" data-kind="carry">Carry</button>
+      <button class="pin-kind layup ${scoutKind === "layup" ? "on" : ""}" data-kind="layup">Layup</button>
+      <button class="pin-kind avoid ${scoutKind === "avoid" ? "on" : ""}" data-kind="avoid">Avoid</button>
+    </div>
+    <input class="scout-input" data-scout-note value="${esc(scoutNote)}" placeholder="Optional note" />
+    <button class="menu-row" data-act="arm-pin">${scoutPending ? "Pick Carry, Layup, or Avoid" : "Tap map to place"}</button>`;
+}
+
+function pinSheetHtml(): string {
+  const book = activeBook();
+  const rows = Array.from({ length: 18 }, (_, i) => {
+    const hole = course().holes[i];
+    const tee = selectedTeePoint(hole, course().teeSets, prefs.teeId);
+    const fmb = frontMiddleBack(tee, hole, hole.pin);
+    const pins = book?.pins.filter((pin) => pin.hole === i + 1) ?? [];
+    const plan = planFor(book, i + 1);
+    return `<tr data-scout-hole="${i + 1}"><td>${i + 1}</td><td>${Math.round(fmb.front)}/${Math.round(fmb.middle)}/${Math.round(fmb.back)}</td><td>${esc(pins.map((pin) => pinChipLabel(pin.kind, null, pin.note)).join(", ") || "—")}</td><td>${esc(plan.teeTarget || plan.greenNote || "—")}</td></tr>`;
+  }).join("");
+  return `<table class="pin-sheet"><thead><tr><th>Hole</th><th>F/M/B</th><th>Pins</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="start-help">Tap a hole row to open it on the map.</p>`;
+}
+
+function booksShareHtml(): string {
+  const courseBooks = booksForCourse(books, prefs.courseId);
+  return `${courseBooks.map((book) => `<div class="plan-card">
+      <strong>${esc(book.name)}</strong>
+      <div class="book-actions">
+        <button data-open-book="${esc(book.id)}">Open</button>
+        <button data-dup-book="${esc(book.id)}">Duplicate</button>
+        <button data-share-book="${esc(book.id)}">Share / Export</button>
+        <button data-rename-book="${esc(book.id)}">Rename</button>
+        <button data-delete-book="${esc(book.id)}">Delete</button>
+      </div>
+    </div>`).join("")}
+    <div class="book-actions">
+      <button data-act="new-book">New book</button>
+      <button data-act="import-book">Import</button>
+    </div>
+    <input id="book-file" type="file" accept="application/json,.json" hidden />`;
+}
+
+function onScoutMapTap(screenPt: { x: number; y: number }): void {
+  if (!map) return;
+  const at = map.unproject(screenPt.x, Math.max(8, screenPt.y - 52));
+  crosshairAt = { x: screenPt.x, y: Math.max(8, screenPt.y - 52) };
+  if (scoutKind) {
+    saveScoutPin(at, scoutKind);
+    return;
+  }
+  scoutPending = at;
+  scoutTool = "pin";
+  render();
+}
+
+function saveScoutPin(at: LatLng, kind: PinKind): void {
+  const book = activeBook();
+  if (!book || book.shared) {
+    toast("Duplicate this shared book to edit");
+    return;
+  }
+  book.pins.push({
+    id: uid(),
+    hole: scoutHole,
+    kind,
+    at: { ...at },
+    note: scoutNote.trim(),
+  });
+  book.updatedAt = Date.now();
+  scoutPending = null;
+  scoutNote = "";
+  crosshairAt = null;
+  persist();
+  render();
+}
+
+function bindScout(canvas: HTMLCanvasElement): void {
+  canvas.addEventListener("pointermove", (event) => {
+    const rect = canvas.getBoundingClientRect();
+    crosshairAt = { x: event.clientX - rect.left, y: Math.max(8, event.clientY - rect.top - 52) };
+    paintMapOverlays();
+  });
+  app().querySelector("[data-act=exit-scout]")?.addEventListener("click", () => {
+    screen = "setup";
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-scout-tool]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const tool = el.dataset.scoutTool;
+      scoutMenu = tool === "menu" ? "root" : null;
+      if (tool === "pin" || tool === "plan" || tool === "books" || tool === "menu") scoutTool = tool;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-kind]").forEach((el) => {
+    el.addEventListener("click", () => {
+      scoutKind = el.dataset.kind as PinKind;
+      if (scoutPending) saveScoutPin(scoutPending, scoutKind);
+      else render();
+    });
+  });
+  app().querySelector<HTMLInputElement>("[data-scout-note]")?.addEventListener("change", (event) => {
+    scoutNote = (event.target as HTMLInputElement).value;
+  });
+  app().querySelectorAll<HTMLElement>("[data-plan]").forEach((el) => {
+    el.addEventListener("change", () => saveScoutPlan());
+  });
+  app().querySelectorAll<HTMLElement>("[data-safe]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const book = activeBook();
+      if (!book || book.shared) return;
+      const plan = planFor(book, scoutHole);
+      plan.safeMiss = (el.dataset.safe as SafeMiss) || "";
+      book.plans[String(scoutHole)] = plan;
+      book.updatedAt = Date.now();
+      persist();
+      render();
+    });
+  });
+  app().querySelector("[data-act=pin-sheet]")?.addEventListener("click", () => {
+    scoutMenu = "sheet";
+    render();
+  });
+  app().querySelector("[data-act=hole-list]")?.addEventListener("click", () => {
+    scoutMenu = "holes";
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-scout-hole]").forEach((el) => {
+    el.addEventListener("click", () => {
+      scoutHole = Number(el.dataset.scoutHole) || 1;
+      scoutMenu = null;
+      scoutEditId = null;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>(".pin-sheet [data-scout-hole]").forEach((el) => {
+    el.addEventListener("click", () => {
+      scoutHole = Number(el.dataset.scoutHole) || 1;
+      scoutMenu = null;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-edit-kind]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const book = activeBook();
+      const pin = book?.pins.find((item) => item.id === scoutEditId);
+      if (!book || book.shared || !pin) return;
+      pin.kind = el.dataset.editKind as PinKind;
+      persist();
+      render();
+    });
+  });
+  app().querySelector<HTMLInputElement>("[data-edit-note]")?.addEventListener("change", (event) => {
+    const book = activeBook();
+    const pin = book?.pins.find((item) => item.id === scoutEditId);
+    if (!book || book.shared || !pin) return;
+    pin.note = (event.target as HTMLInputElement).value;
+    persist();
+    render();
+  });
+  app().querySelector("[data-act=delete-pin]")?.addEventListener("click", () => {
+    const book = activeBook();
+    if (!book || book.shared || !scoutEditId) return;
+    book.pins = book.pins.filter((pin) => pin.id !== scoutEditId);
+    scoutEditId = null;
+    persist();
+    render();
+  });
+  app().querySelector("[data-act=dup-book]")?.addEventListener("click", () => duplicateActiveBook());
+  app().querySelector("[data-act=new-book]")?.addEventListener("click", () => {
+    const book = createBook(prefs.courseId, "Yardage Book", books);
+    books.push(book);
+    scoutBookId = book.id;
+    persist();
+    render();
+  });
+  app().querySelector("[data-act=import-book]")?.addEventListener("click", () => {
+    document.getElementById("book-file")?.click();
+  });
+  app().querySelector<HTMLInputElement>("#book-file")?.addEventListener("change", (event) => {
+    const file = (event.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    void file.text().then((text) => importBookText(text));
+  });
+  app().querySelectorAll<HTMLElement>("[data-open-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      scoutBookId = el.dataset.openBook || scoutBookId;
+      startBookId = scoutBookId;
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-dup-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const book = books.find((item) => item.id === el.dataset.dupBook);
+      if (!book) return;
+      const copy = duplicateBook(book, books);
+      books.push(copy);
+      scoutBookId = copy.id;
+      persist();
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-share-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const book = books.find((item) => item.id === el.dataset.shareBook);
+      if (book) void shareBook(book);
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-rename-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const book = books.find((item) => item.id === el.dataset.renameBook);
+      if (!book || book.shared) return;
+      const name = window.prompt("Book name", book.name);
+      if (!name) return;
+      book.name = name.trim() || book.name;
+      persist();
+      render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-delete-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.deleteBook;
+      if (!id) return;
+      askConfirm({
+        title: "Delete Yardage Book?",
+        body: "This removes the book from this device.",
+        action: "Delete",
+        tone: "danger",
+        onConfirm: () => {
+          books = books.filter((book) => book.id !== id);
+          if (scoutBookId === id) scoutBookId = booksForCourse(books, prefs.courseId)[0]?.id ?? null;
+          persist();
+          render();
+        },
+      });
+    });
+  });
+}
+
+function saveScoutPlan(): void {
+  const book = activeBook();
+  if (!book || book.shared) return;
+  const plan = planFor(book, scoutHole);
+  const tee = app().querySelector<HTMLInputElement>("[data-plan=teeTarget]");
+  const green = app().querySelector<HTMLInputElement>("[data-plan=greenNote]");
+  if (tee) plan.teeTarget = tee.value;
+  if (green) plan.greenNote = green.value;
+  book.plans[String(scoutHole)] = plan;
+  book.updatedAt = Date.now();
+  persist();
+}
+
+function duplicateActiveBook(): void {
+  const book = activeBook();
+  if (!book) return;
+  const copy = duplicateBook(book, books);
+  books.push(copy);
+  scoutBookId = copy.id;
+  persist();
+  render();
+}
+
+function importBookText(text: string): void {
+  const imported = importSharedBook(text, books, prefs.courseId);
+  if (!imported) {
+    toast("Could not import that yardage book");
+    return;
+  }
+  books.push(imported);
+  scoutBookId = imported.id;
+  persist();
+  render();
+  toast(`Imported ${imported.name}`);
+}
+
+async function shareBook(book: YardageBook): Promise<void> {
+  const json = JSON.stringify(sharePayload(book), null, 2);
+  const file = new File([json], `${book.name.replaceAll(" ", "-")}.json`, { type: "application/json" });
+  const link = `${location.origin}${location.pathname}${encodeShareHash(book)}`;
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: book.name, text: link });
+      return;
+    }
+    if (navigator.share) {
+      await navigator.share({ title: book.name, text: link });
+      return;
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") return;
+  }
+  const url = URL.createObjectURL(file);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = file.name;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  try {
+    await navigator.clipboard.writeText(link);
+    toast("Book downloaded · link copied");
+  } catch {
+    toast("Book downloaded");
+  }
+}
+
+function renderProfiles(): void {
+  const editing = profiles.find((profile) => profile.id === profileEditId) ?? null;
+  app().innerHTML = `
+    <main class="screen scroll profiles-screen">
+      <header class="topbar">
+        <button class="icon-btn" data-act="back" aria-label="Back">‹</button>
+        <h1 style="margin:0;font-size:20px">Player Profiles</h1>
+        <span style="width:44px"></span>
+      </header>
+      <p class="note">Optional. Rounds and yardage books work with Default.</p>
+      <button class="menu-row" data-act="new-profile">New profile</button>
+      ${profiles.map((profile) => `<button class="menu-row" data-edit-profile="${esc(profile.id)}">${esc(profile.name)}</button>`).join("")}
+      ${editing ? `<section class="card profile-card">
+        <input class="plan-input" data-profile-name value="${esc(editing.name)}" />
+        ${editing.clubs.filter((club) => club.id !== "pt").map((club) => `<label class="carry-row"><span>${esc(club.name)}</span><input data-carry="${esc(club.id)}" type="number" min="0" value="${club.carry}" style="width:72px;min-height:44px" /></label>`).join("")}
+        <button class="menu-row" data-act="save-profile">Save profile</button>
+        <button class="menu-row" data-act="delete-profile">Delete profile</button>
+      </section>` : ""}
+    </main>`;
+  app().querySelector("[data-act=back]")?.addEventListener("click", () => {
+    screen = active && !active.finishedAt ? "hole" : "setup";
+    render();
+  });
+  app().querySelector("[data-act=new-profile]")?.addEventListener("click", () => {
+    const profile = createProfile("Player", profiles, settings.clubs);
+    profiles.push(profile);
+    profileEditId = profile.id;
+    persist();
+    render();
+  });
+  app().querySelectorAll<HTMLElement>("[data-edit-profile]").forEach((el) => {
+    el.addEventListener("click", () => {
+      profileEditId = el.dataset.editProfile || null;
+      render();
+    });
+  });
+  app().querySelector("[data-act=save-profile]")?.addEventListener("click", () => {
+    const profile = profiles.find((item) => item.id === profileEditId);
+    if (!profile) return;
+    const name = app().querySelector<HTMLInputElement>("[data-profile-name]")?.value.trim();
+    if (name) profile.name = name.slice(0, 24);
+    app().querySelectorAll<HTMLInputElement>("[data-carry]").forEach((input) => {
+      const club = profile.clubs.find((item) => item.id === input.dataset.carry);
+      if (club) club.carry = Math.max(0, Number(input.value) || 0);
+    });
+    persist();
+    render();
+  });
+  app().querySelector("[data-act=delete-profile]")?.addEventListener("click", () => {
+    profiles = profiles.filter((profile) => profile.id !== profileEditId);
+    if (startProfileId === profileEditId) startProfileId = null;
+    if (roundsProfileFilter === profileEditId) roundsProfileFilter = "all";
+    profileEditId = null;
+    persist();
+    render();
+  });
 }
