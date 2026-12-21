@@ -42,10 +42,12 @@
    QA viewport both qualify, while slab phones (~0.46) and iPads do not. */
 @media (orientation: portrait) and (min-aspect-ratio: 3/5) and (max-width: 560px) {
   :root {
+    /* Capsule clearance is only for the top-right status pill. Content below
+       y: 165px uses the full screen width. */
     --sat-right: max(96px, env(safe-area-inset-right, 0px));
-    --edge-right: max(96px, env(safe-area-inset-right, 0px));
+    --edge-right: 0px;
   }
-  .hud-right { top: 168px; }
+  .hud-right { top: 168px; right: 12px; }
 }
 
 * { box-sizing: border-box; }
@@ -586,7 +588,7 @@ button { cursor: pointer; }
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  z-index: 4;
+  z-index: 8;
   width: max-content;
   max-width: calc(100% - 118px);
   pointer-events: none;
@@ -688,20 +690,20 @@ button { cursor: pointer; }
 
 .hud-right {
   position: absolute;
-  right: calc(10px + var(--edge-right));
+  right: calc(12px + var(--edge-right));
   top: 106px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
   z-index: 3;
-  width: 92px;
+  width: 108px;
 }
 .fmb {
   background: var(--map-card);
   border: 1px solid var(--hairline);
   border-radius: 16px;
-  padding: 10px 14px 12px;
+  padding: 10px 8px 12px;
   text-align: center;
 }
 .fmb .lbl {
@@ -719,9 +721,9 @@ button { cursor: pointer; }
 }
 .fmb .mid {
   color: var(--ink-primary);
-  font-size: 36px;
+  font-size: 32px;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.03em;
   line-height: 0.95;
   margin: 2px 0 4px;
   font-variant-numeric: tabular-nums;
@@ -743,8 +745,9 @@ button { cursor: pointer; }
 .fmb-rail .bf,
 .fmb-rail .mid {
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .fmb-rail.wide-yards .bf { font-size: 14px; letter-spacing: -0.03em; }
 .fmb-rail.wide-yards .mid { font-size: 24px; letter-spacing: -0.05em; }
@@ -1004,11 +1007,11 @@ body:has(.club-strip.open) .toast {
   .bottom-left-stack { width: max-content; }
   .hud-right {
     top: 110px;
-    width: 94px;
+    width: 108px;
     gap: 10px;
   }
-  .fmb { padding: 10px 14px 12px; }
-  .fmb .mid { font-size: 36px; }
+  .fmb { padding: 10px 8px 12px; }
+  .fmb .mid { font-size: 32px; }
   .readout .gps { font-size: 22px; }
   .hole-header { height: calc(var(--header-h) + var(--sat-top)); }
   .screen { gap: 14px; }
@@ -1038,9 +1041,9 @@ body:has(.club-strip.open) .toast {
   .hud-left {
     top: calc(58px + var(--sat-top));
   }
-  .hud-right { top: 100px; gap: 6px; width: 92px; }
-  .fmb { padding: 8px 14px 10px; }
-  .fmb .mid { font-size: 34px; }
+  .hud-right { top: 100px; gap: 6px; width: 108px; }
+  .fmb { padding: 8px 8px 10px; }
+  .fmb .mid { font-size: 30px; }
   .fmb .bf { font-size: 18px; }
   .readout { padding: 7px 8px 8px; }
   .readout .gps { font-size: 21px; }
@@ -1050,7 +1053,20 @@ body:has(.club-strip.open) .toast {
 
 /* Duo cover rules must win over the short-phone HUD offset above. */
 @media (orientation: portrait) and (min-aspect-ratio: 3/5) and (max-width: 560px) {
-  .hud-right { top: 168px; }
+  .hud-right { top: 168px; right: 12px; width: 108px; }
+  .rounds-screen .rounds-head {
+    min-height: 170px;
+    padding-right: 0;
+  }
+  .rounds-screen .rounds-tools {
+    max-width: calc(100% - 108px);
+  }
+  .drill-sheet {
+    padding-top: 112px;
+  }
+  .drill-body {
+    padding-top: 8px;
+  }
 }
 
 /* Unfolded Duo / book foldables */
@@ -1233,21 +1249,76 @@ body:has(.club-strip.open) .toast {
 .tracer-badge {
   position: absolute;
   left: 50%;
-  top: calc(62px + var(--sat-top));
-  transform: translateX(-50%);
-  z-index: 5;
-  padding: 8px 14px;
-  border-radius: 14px;
-  border: 1px solid rgba(245, 183, 59, 0.7);
-  background: #111822;
-  color: #f5b73b;
-  font-size: 16px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  min-width: 168px;
+  padding: 16px 22px 14px;
+  border-radius: 22px;
+  border: 2px solid rgba(245, 248, 251, 0.7);
+  background: rgba(13, 19, 26, 0.92);
+  color: #f5f8fb;
+  text-align: center;
   pointer-events: none;
+  animation: tracer-score-in 280ms ease-out;
+}
+.tracer-badge .score-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+.tracer-badge strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 42px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.tracer-badge.eagle {
+  color: #f5b73b;
+  border-color: #f5b73b;
+  box-shadow: 0 0 0 4px rgba(245, 183, 59, 0.28), 0 0 0 8px rgba(245, 183, 59, 0.12);
+  border-radius: 999px;
+}
+.tracer-badge.birdie {
+  color: #042f2e;
+  background: #2dd4bf;
+  border-color: #5eead4;
+  border-radius: 999px;
+}
+.tracer-badge.par {
+  color: #f5f8fb;
+  background: #1c2735;
+  border-color: rgba(245, 248, 251, 0.8);
+  border-radius: 18px;
+}
+.tracer-badge.bogey {
+  color: #1c1404;
+  background: #f5b73b;
+  border-color: #f5b73b;
+  border-radius: 12px;
+}
+.tracer-badge.dbl {
+  color: #fff1f2;
+  background: #9f1239;
+  border-color: #fb7185;
+  box-shadow: 0 0 0 4px rgba(251, 113, 133, 0.28);
+  border-radius: 8px;
 }
 .tracer-badge[hidden] { display: none; }
+@keyframes tracer-score-in {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.86); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+.tracer-screen.hole-enter canvas {
+  animation: tracer-hole-in 320ms ease;
+}
+@keyframes tracer-hole-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .tracer-dock {
   position: absolute;
   left: 50%;
@@ -2140,6 +2211,10 @@ body:has(.club-strip.open) .toast {
   background: var(--map-card);
   color: var(--accent-teal);
   font-weight: 800;
+  pointer-events: auto;
+  position: relative;
+  z-index: 10;
+  touch-action: manipulation;
 }
 .green-head .done-edit-pill { margin-left: 0; }
 .round-row .card {
@@ -3284,19 +3359,24 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 }
 .green-compass {
   position: relative;
-  min-height: 268px;
+  flex: 0 0 auto;
+  min-height: auto;
   margin-top: 0;
-  padding: 42px 78px 48px;
-  overflow: hidden;
+  padding: 12px;
+  overflow: visible;
 }
-.green-compass svg {
-  position: absolute;
-  left: 50%;
-  top: 54%;
-  width: 148px;
-  height: 148px;
-  transform: translate(-50%, -50%);
+.green-compass svg,
+.green-compass .gir-plot {
+  position: static;
+  left: auto;
+  top: auto;
+  width: 100%;
+  height: auto;
+  transform: none;
 }
+.gir-compass-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.gir-miss-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.green-compass .gir-hit-badge { position: static; }
 .dir-pill {
   position: absolute;
   min-width: 72px;
@@ -3314,6 +3394,15 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .dir-pill.south { left: 50%; bottom: 0; transform: translateX(-50%); }
 .dir-pill.west { left: 0; top: 46%; transform: translateY(-50%); }
 .dir-pill.east { right: 0; top: 46%; transform: translateY(-50%); }
+.green-compass .gir-miss-row .dir-pill {
+  position: static;
+  left: auto;
+  right: auto;
+  top: auto;
+  bottom: auto;
+  transform: none;
+  min-width: 0;
+}
 .gir-hit-badge {
   position: absolute;
   right: 8px;
@@ -3553,3 +3642,133 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   }
   .drill-sheet.closing { transform: translateX(-50%) translateY(110%); }
 }
+
+/* ---------- V1.7.3 rounds tools, edit picker, dispersion graphics ---------- */
+.rounds-head { display: flex; flex-direction: column; gap: 10px; }
+.rounds-tools { display: flex; flex-direction: column; gap: 8px; }
+.rounds-stats {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rounds-stats span {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #151e28;
+  border: 1px solid var(--hairline);
+  color: #d8e2ec;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.rounds-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rounds-chips button {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: #151e28;
+  color: #d8e2ec;
+  font-size: 12px;
+  font-weight: 800;
+}
+.rounds-chips button.on {
+  background: #2dd4bf;
+  color: #06201c;
+  border-color: #2dd4bf;
+}
+.rounds-list { display: flex; flex-direction: column; gap: 10px; }
+.shot-quick {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--dock-h) + 64px);
+  z-index: 9;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--hairline);
+  background: #151e28;
+  pointer-events: auto;
+}
+.shot-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.shot-quick-head strong { font-size: 14px; }
+.shot-quick-clubs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.shot-quick-clubs button {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: #1c2735;
+  font-weight: 800;
+}
+.shot-quick-clubs button.on {
+  background: #2dd4bf;
+  color: #06201c;
+  border-color: #2dd4bf;
+}
+.shot-quick-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.drag-meter {
+  position: absolute;
+  z-index: 7;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(13, 19, 26, 0.94);
+  border: 1px solid rgba(45, 212, 191, 0.7);
+  color: #f5f8fb;
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.fwy-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
+  margin: 8px 0 10px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 800;
+}
+.fwy-split .left { color: #F5B73B; }
+.fwy-split .hit { color: #E8FFF8; }
+.fwy-split .right { color: #FB7185; }
+.fwy-plot, .gir-plot { width: 100%; height: auto; display: block; }
+.green-compass .gir-plot { width: 100%; }
+.view-pill {
+  align-self: flex-start;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--map-card);
+  color: #d8e2ec;
+  font-weight: 800;
+  pointer-events: none;
+}
+.hole-shell.view-only .dock .shot-cta,
+.hole-shell.view-only .putt-step,
+.hole-shell.view-only .set-pin-pill,
+.hole-shell.view-only .companion [data-act=shots],
+.hole-shell.view-only .companion [data-act=finish] { display: none; }

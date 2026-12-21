@@ -163,6 +163,12 @@ export interface ClubTeeRow {
   avgSg: number;
 }
 
+export interface FwyDot {
+  yards: number;
+  lateralYards: number;
+  side: MissSide;
+}
+
 export interface FwyAnalytics {
   holes: number;
   hits: number;
@@ -178,12 +184,16 @@ export interface FwyAnalytics {
   missSummary: string;
   clubs: ClubTeeRow[];
   log: TeeLogRow[];
+  dots: FwyDot[];
+  maxYards: number;
 }
 
 export interface GirDot {
   x: number;
   y: number;
   hit: boolean;
+  proxFt: number;
+  miss: GreenMiss | null;
 }
 
 export interface ApproachLogRow {
@@ -388,6 +398,24 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     missSummary: teeRows.length ? `${left}L · ${right}R` : "—",
     clubs,
     log: teeRows,
+    dots: driveHoles.flatMap((h) => {
+      const hole = holeOf(h.number);
+      const land = landingPoint(h);
+      if (!land) return [];
+      const axis = toLocalYards(hole.teePoint, hole.greenCenter);
+      const len = Math.hypot(axis.e, axis.n) || 1;
+      const fx = axis.e / len;
+      const fy = axis.n / len;
+      const rel = toLocalYards(hole.teePoint, land);
+      const along = rel.e * fx + rel.n * fy;
+      const cross = fx * rel.n - fy * rel.e;
+      return [{
+        yards: Math.max(0, along),
+        lateralYards: -cross,
+        side: teeMissSide(h, hole, course),
+      }];
+    }),
+    maxYards: Math.max(300, ...driveHoles.map((h) => driveYards(h) ?? 0)),
   };
 
   const girHits = played.filter((h) => girHit(h, holeOf(h.number), course));
@@ -412,12 +440,15 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     const rel = toLocalYards(h.pin, land);
     const fwd = rel.e * fx + rel.n * fy;
     const cross = fx * rel.n - fy * rel.e;
+    const miss = hit ? null : greenMissDir(holeOf(h.number), h.pin, land, origin);
     dots.push({
-      x: Math.max(-1, Math.min(1, -cross / 28)),
-      y: Math.max(-1, Math.min(1, -fwd / 28)),
+      x: -cross,
+      y: fwd,
       hit,
+      proxFt: feetFromPin(land, h.pin),
+      miss,
     });
-    if (!hit) missCounts[greenMissDir(holeOf(h.number), h.pin, land, origin)] += 1;
+    if (miss) missCounts[miss] += 1;
   }
   const missTotal = missCounts.long + missCounts.short + missCounts.left + missCounts.right;
   const missPct = {

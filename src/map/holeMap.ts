@@ -10,6 +10,7 @@ import {
   yardsBetween,
 } from "../geo";
 import { TILE_CACHE } from "../offline";
+import { clubMark } from "../clubMark";
 import type { CourseData, HoleData, LatLng, MapMode, Shot } from "../types";
 import { fallbackProvider, isPlaceholderTile, satelliteProvider } from "./tileProvider";
 
@@ -55,6 +56,7 @@ export interface HoleMapOptions {
   onTileMissOffline?: () => void;
   onShotTap?: (shotId: string) => void;
   onShotMoved?: (shotId: string, at: LatLng) => void;
+  onShotDrag?: (shotId: string, at: LatLng) => void;
   onApproachTarget?: (point: LatLng) => void;
   onPlaceShot?: (point: LatLng) => void;
   onPlacePutt?: (point: LatLng) => void;
@@ -113,6 +115,7 @@ export class HoleMap {
   private onTileMissOffline?: () => void;
   private onShotTap?: (shotId: string) => void;
   private onShotMoved?: (shotId: string, end: LatLng) => void;
+  private onShotDrag?: (shotId: string, at: LatLng) => void;
   private onPlaceShot?: (point: LatLng) => void;
   private onPlacePutt?: (point: LatLng) => void;
   private onPuttTap?: (index: number) => void;
@@ -160,8 +163,12 @@ export class HoleMap {
   private showApproach = true;
   private puttPlace = false;
   private editShots = false;
+  private puttEdit = true;
+  private pinEdit = true;
   private frameMode: "overview" | "approach" = "overview";
   private fitted = false;
+  private dragMoved = false;
+  private shotDown = { x: 0, y: 0 };
 
   constructor(opts: HoleMapOptions) {
     this.canvas = opts.canvas;
@@ -172,6 +179,7 @@ export class HoleMap {
     this.onTileMissOffline = opts.onTileMissOffline;
     this.onShotTap = opts.onShotTap;
     this.onShotMoved = opts.onShotMoved;
+    this.onShotDrag = opts.onShotDrag;
     this.onApproachTarget = opts.onApproachTarget;
     this.onPlaceShot = opts.onPlaceShot;
     this.onPlacePutt = opts.onPlacePutt;
@@ -235,6 +243,8 @@ export class HoleMap {
     showApproach?: boolean;
     puttPlace?: boolean;
     editShots?: boolean;
+    puttEdit?: boolean;
+    pinEdit?: boolean;
     frameMode?: "overview" | "approach";
   }): void {
     const holeChanged = this.hole?.number !== args.hole.number || this.course?.id !== args.course.id;
@@ -275,6 +285,8 @@ export class HoleMap {
     if (args.showApproach !== undefined) this.showApproach = args.showApproach;
     if (args.puttPlace !== undefined) this.puttPlace = args.puttPlace;
     if (args.editShots !== undefined) this.editShots = args.editShots;
+    if (args.puttEdit !== undefined) this.puttEdit = args.puttEdit;
+    if (args.pinEdit !== undefined) this.pinEdit = args.pinEdit;
     const modeChanged = args.frameMode !== undefined && args.frameMode !== this.frameMode;
     if (args.frameMode !== undefined) this.frameMode = args.frameMode;
     if (!this.placeHold) this.clearPlaceHoldTimer();
@@ -592,8 +604,9 @@ export class HoleMap {
       lat: (tee.lat + this.hole.greenCenter.lat) / 2,
       lng: (tee.lng + this.hole.greenCenter.lng) / 2,
     };
-    this.fitPoints(pts, 0.1);
-    this.anchorFrame(tee, this.pin ?? this.hole.greenCenter, 0.84, 0.14);
+    const tight = Boolean(this.tracer);
+    this.fitPoints(pts, tight ? 0.035 : 0.1);
+    this.anchorFrame(tee, this.pin ?? this.hole.greenCenter, tight ? 0.92 : 0.84, tight ? 0.07 : 0.14);
   }
 
   private fitApproach(): void {
@@ -998,7 +1011,7 @@ export class HoleMap {
       return;
     }
     if (this.view === "green") {
-      const puttIdx = this.hitPutt(pt);
+      const puttIdx = this.puttEdit ? this.hitPutt(pt) : -1;
       if (puttIdx >= 0) {
         this.dragging = "putt";
         this.dragPutt = puttIdx;
@@ -1012,7 +1025,7 @@ export class HoleMap {
         this.dragOffset = { x: 0, y: 0 };
         return;
       }
-      if (this.pin && this.hit(pt, this.pin, 28)) {
+      if (this.pinEdit && this.pin && this.hit(pt, this.pin, 28)) {
         this.dragging = "pin";
         return;
       }
@@ -1027,9 +1040,11 @@ export class HoleMap {
     if (shot && (this.moveShotId === shot.id || this.editShots)) {
       this.dragShotId = shot.id;
       this.dragging = "shot";
+      this.dragMoved = false;
+      this.shotDown = { x: pt.x, y: pt.y };
       return;
     }
-    if (this.pin && this.hit(pt, this.pin, 26)) {
+    if (this.pinEdit && this.pin && this.hit(pt, this.pin, 26)) {
       this.dragging = "pin";
       return;
     }
@@ -1158,11 +1173,16 @@ export class HoleMap {
       this.requestDraw();
       this.onChange?.();
     } else if (this.dragging === "shot" && this.dragShotId) {
+      const travel = Math.hypot(pt.x - this.shotDown.x, pt.y - this.shotDown.y);
+      if (!this.dragMoved && travel < 8) return;
+      this.dragMoved = true;
+      this.moved = true;
       const at = this.fromScreen(pt.x, pt.y);
       const shot = this.holeShots.find((s) => s.id === this.dragShotId);
       if (shot) {
         shot.start = at;
-        shot.end = at;
+        this.relinkLocalShots();
+        this.onShotDrag?.(shot.id, at);
       }
       this.lastPtr = pt;
       this.requestDraw();
@@ -1216,7 +1236,8 @@ export class HoleMap {
     const tap = !this.moved && performance.now() - this.downAt < 450;
     if (this.dragging === "shot" && this.dragShotId) {
       const shot = this.holeShots.find((s) => s.id === this.dragShotId);
-      if (shot) this.onShotMoved?.(shot.id, shot.start);
+      if (shot && this.dragMoved) this.onShotMoved?.(shot.id, shot.start);
+      else if (shot) this.onShotTap?.(shot.id);
     } else if (this.dragging === "target" && this.view === "green" && this.approachTarget) {
       this.onApproachTarget?.(this.approachTarget);
     } else if (this.dragging === "putt") {
@@ -1244,8 +1265,8 @@ export class HoleMap {
         if (shot && shot.id !== this.selectedShotId) this.onShotTap?.(shot.id);
       } else if (this.view === "hole") {
         const shot = this.hitShot(pt);
-        if (shot) this.onShotTap?.(shot.id);
-        else {
+        if (shot && this.editShots) this.onShotTap?.(shot.id);
+        else if (!shot) {
           this.target = world;
           this.onChange?.();
         }
@@ -1260,6 +1281,7 @@ export class HoleMap {
   private clearGesture(): void {
     this.dragging = "none";
     this.dragShotId = null;
+    this.dragMoved = false;
     this.dragPutt = -1;
     this.targetDragOrigin = null;
     this.sightlineHold = false;
@@ -1321,7 +1343,7 @@ export class HoleMap {
     for (let i = this.holeShots.length - 1; i >= 0; i--) {
       const shot = this.holeShots[i];
       if (shot.putt) continue;
-      if (this.hitShotWithin(pt, shot, 22)) return shot;
+      if (this.hitShotWithin(pt, shot, 26)) return shot;
     }
     return null;
   }
@@ -1853,6 +1875,55 @@ export class HoleMap {
     this.drawShotArcs();
     this.drawPlayer(this.player);
     this.drawShotMarkers();
+    this.drawDragMeter();
+  }
+
+  private relinkLocalShots(): void {
+    const swings = this.holeShots.filter((shot) => !shot.putt);
+    const putts = this.holeShots.filter((shot) => shot.putt);
+    swings.forEach((shot, index) => {
+      const next = swings[index + 1];
+      if (next) {
+        shot.end = { ...next.start };
+        shot.distanceYards = yardsBetween(shot.start, next.start);
+        return;
+      }
+      if (putts[0]) {
+        shot.end = { ...putts[0].start };
+        shot.distanceYards = yardsBetween(shot.start, putts[0].start);
+        return;
+      }
+      if (this.pin) {
+        shot.end = { ...this.pin };
+        shot.distanceYards = yardsBetween(shot.start, this.pin);
+      }
+    });
+  }
+
+  private drawDragMeter(): void {
+    if (this.dragging !== "shot" || !this.dragMoved || !this.dragShotId || !this.pin) return;
+    const shot = this.holeShots.find((item) => item.id === this.dragShotId);
+    if (!shot) return;
+    const yards = yardsBetween(shot.start, this.pin);
+    const label = yards < 15 ? `${Math.max(1, Math.round(yards * 3))} ft to pin` : `${Math.round(yards)} yd to pin`;
+    const ctx = this.ctx;
+    ctx.font = "800 13px -apple-system, sans-serif";
+    const w = ctx.measureText(label).width + 16;
+    const h = 26;
+    const pad = 6;
+    const x = Math.max(pad, Math.min(this.width - w - pad, this.lastPtr.x - w / 2));
+    const y = Math.max(pad, Math.min(this.height - h - pad, this.lastPtr.y - 64));
+    ctx.fillStyle = "rgba(13,19,26,0.94)";
+    ctx.strokeStyle = "rgba(45,212,191,0.8)";
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, x, y, w, h, 13);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#F5F8FB";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + w / 2, y + h / 2);
+    this.canvas.dataset.dragMeter = label;
   }
 
   private drawGreenOverlay(): void {
@@ -2041,7 +2112,7 @@ export class HoleMap {
     this.holeShots.forEach((shot, i) => {
       if (shot.putt) return;
       this.drawNode(shot, shot.index || i + 1);
-      marks.push(`${shot.index}${shot.penalty ? `+${shot.penalty}` : ""}`);
+      marks.push(clubMark(shot.club));
     });
     this.canvas.dataset.shotMarks = marks.join(",");
     this.canvas.dataset.shotPts = this.holeShots
@@ -2221,8 +2292,14 @@ export class HoleMap {
       this.canvas.dataset.pinY = pinScreen.y.toFixed(1);
       this.drawPin(this.pin, false);
     }
+    if (tracer.phase === "overview") {
+      tracer.shots.forEach((shot) => {
+        this.drawTracerPath(shot, 1, false);
+        this.drawTracerMarker(shot.putt ? shot.start : shot.end, shot.label, shot.putt);
+      });
+    }
     tracer.shots.forEach((shot, i) => {
-      if (i < tracer.landed) {
+      if (tracer.phase !== "overview" && i < tracer.landed) {
         this.drawTracerPath(shot, 1, false);
         this.drawTracerMarker(shot.end, shot.label, shot.putt);
         this.drawTracerYards(shot);
@@ -2352,16 +2429,31 @@ export class HoleMap {
   private drawTracerMarker(at: LatLng, label: string, putt: boolean): void {
     const s = this.toScreen(at);
     const ctx = this.ctx;
-    const r = putt ? 8 : 13;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+    if (putt) {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 8, 0, Math.PI * 2);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+      ctx.strokeStyle = "#2DD4BF";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = "#0D131A";
+      ctx.font = "800 9px -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, s.x, s.y + 0.5);
+      return;
+    }
+    ctx.font = "800 12px -apple-system, sans-serif";
+    const w = Math.max(30, ctx.measureText(label).width + 14);
+    const h = 22;
+    roundRect(ctx, s.x - w / 2, s.y - h / 2, w, h, 11);
     ctx.fillStyle = "#FFFFFF";
     ctx.fill();
-    ctx.strokeStyle = putt ? "#2DD4BF" : "rgba(6,12,16,0.35)";
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(6,12,16,0.45)";
+    ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.fillStyle = "#0D131A";
-    ctx.font = `800 ${putt ? 9 : 12}px -apple-system, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(label, s.x, s.y + 0.5);
@@ -2378,13 +2470,20 @@ export class HoleMap {
       alpha = this.tracerFade(this.puttLabelBorn.get(key) ?? 0);
       if (alpha <= 0) return;
     }
+    const activePutt = Boolean(shot.putt && this.tracer?.shots[this.tracer.activeIndex]?.label === shot.label);
+    if (shot.putt && !activePutt) alpha *= 0.38;
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.font = shot.putt ? "800 13px -apple-system, sans-serif" : "800 11px -apple-system, sans-serif";
     const w = ctx.measureText(label).width + (shot.putt ? 14 : 12);
     const h = shot.putt ? 22 : 18;
-    const x = mid.x - w / 2;
-    const y = mid.y - (shot.putt ? 24 : 20);
+    let x = mid.x - w / 2;
+    let y = mid.y - (shot.putt ? 24 : 20);
+    if (shot.putt) {
+      const slot = Math.max(0, Number(shot.label.replace(/\D/g, "")) - 1);
+      y -= slot * 20;
+      x += (slot % 2 === 0 ? -1 : 1) * slot * 16;
+    }
     ctx.fillStyle = "rgba(17,24,34,0.92)";
     ctx.strokeStyle = "rgba(255,255,255,0.16)";
     ctx.lineWidth = 1;
@@ -2394,7 +2493,7 @@ export class HoleMap {
     ctx.fillStyle = "#F5F8FB";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, mid.x, y + h / 2);
+    ctx.fillText(label, x + w / 2, y + h / 2);
     ctx.restore();
   }
 
@@ -2572,41 +2671,37 @@ export class HoleMap {
   private drawNode(shot: Shot, n: number): void {
     const s = this.shotScreen(shot);
     const ctx = this.ctx;
+    const label = clubMark(shot.club || String(n));
     const selected = shot.id === this.selectedShotId || shot.id === this.moveShotId;
+    ctx.font = "800 12px -apple-system, sans-serif";
+    const w = Math.max(30, ctx.measureText(label).width + 14);
+    const h = 22;
     if (selected) {
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, 22, 0, Math.PI * 2);
+      roundRect(ctx, s.x - w / 2 - 5, s.y - h / 2 - 5, w + 10, h + 10, 12);
       ctx.strokeStyle = "#2DD4BF";
       ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, 26, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(245,183,59,0.9)";
-      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.45)";
     ctx.shadowBlur = 4;
     ctx.shadowOffsetY = 1;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, 14.5, 0, Math.PI * 2);
+    roundRect(ctx, s.x - w / 2, s.y - h / 2, w, h, 11);
     ctx.fillStyle = "#FFFFFF";
     ctx.fill();
     ctx.restore();
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, 14.5, 0, Math.PI * 2);
+    roundRect(ctx, s.x - w / 2, s.y - h / 2, w, h, 11);
     ctx.strokeStyle = "#0D131A";
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.fillStyle = "#0D131A";
-    ctx.font = "800 13px -apple-system, sans-serif";
+    ctx.font = "800 12px -apple-system, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(String(n), s.x, s.y + 0.5);
+    ctx.fillText(label, s.x, s.y + 0.5);
     const pen = shot.penalty ?? 0;
     if (pen > 0) {
-      const bx = s.x + 12;
+      const bx = s.x + w / 2;
       const by = s.y - 12;
       ctx.beginPath();
       ctx.arc(bx, by, 8, 0, Math.PI * 2);
