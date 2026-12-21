@@ -101,6 +101,7 @@ export class HoleMap {
   private tracer: TracerState | null = null;
   private holeShots: Shot[] = [];
   private puttMarks: LatLng[] = [];
+  private selectedPutt = -1;
   private dragShotId: string | null = null;
   private dragPutt = -1;
   private missCount = 0;
@@ -229,6 +230,7 @@ export class HoleMap {
     view?: MapView;
     shots?: Shot[];
     puttMarks?: LatLng[];
+    selectedPutt?: number;
     fitAnchor?: LatLng | null;
     fitBounds?: LatLng[] | null;
     editPoint?: LatLng | null;
@@ -271,6 +273,7 @@ export class HoleMap {
     this.tracer = args.tracer ?? null;
     this.holeShots = args.shots ?? [];
     this.puttMarks = args.puttMarks ?? [];
+    this.selectedPutt = args.selectedPutt ?? -1;
     this.fitAnchor = args.fitAnchor ?? null;
     this.fitBounds = args.fitBounds?.length ? args.fitBounds.map((p) => ({ ...p })) : null;
     if (args.approachTarget !== undefined) this.approachTarget = args.approachTarget;
@@ -399,6 +402,14 @@ export class HoleMap {
     cancelAnimationFrame(this.placeAnim);
     this.placeAnim = 0;
     this.placeFocus = false;
+  }
+
+  endShotAdjust(): void {
+    cancelAnimationFrame(this.placeAnim);
+    this.placeAnim = 0;
+    this.shotAdjust = false;
+    this.adjustInset = 0;
+    this.viewShiftY = 0;
   }
 
   beginShotAdjust(point: LatLng, inset: number, animate = true): void {
@@ -1963,8 +1974,8 @@ export class HoleMap {
       const to = marks[i + 1] ?? this.pin;
       this.drawPuttLine(from, to, i === marks.length - 1);
       const feet = this.puttFeet(from);
-      this.drawFeetPill(from, feet, i === marks.length - 1 && feet <= 4, this.dragging === "putt" && this.dragPutt === i);
-      this.drawPuttDot(from);
+      this.drawFeetPill(from, feet, i === marks.length - 1 && feet <= 4, (this.dragging === "putt" && this.dragPutt === i) || this.selectedPutt === i);
+      this.drawPuttDot(from, this.selectedPutt === i);
       const dot = this.toScreen(from);
       puttPts.push(`${Math.round(dot.x)},${Math.round(dot.y)}`);
       const pill = this.puttPillRect(i);
@@ -1988,13 +1999,18 @@ export class HoleMap {
     ctx.stroke();
   }
 
-  private drawPuttDot(p: LatLng): void {
+  private drawPuttDot(p: LatLng, selected = false): void {
     const s = this.toScreen(p);
     const ctx = this.ctx;
     ctx.beginPath();
-    ctx.arc(s.x, s.y, 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#F5F8FB";
+    ctx.arc(s.x, s.y, selected ? 7 : 5, 0, Math.PI * 2);
+    ctx.fillStyle = selected ? "#2DD4BF" : "#F5F8FB";
     ctx.fill();
+    if (selected) {
+      ctx.strokeStyle = "#F5F8FB";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
   }
 
   private drawFeetPill(p: LatLng, feet: number, close: boolean, dragging = false): void {
@@ -2292,12 +2308,6 @@ export class HoleMap {
       this.canvas.dataset.pinY = pinScreen.y.toFixed(1);
       this.drawPin(this.pin, false);
     }
-    if (tracer.phase === "overview") {
-      tracer.shots.forEach((shot) => {
-        this.drawTracerPath(shot, 1, false);
-        this.drawTracerMarker(shot.putt ? shot.start : shot.end, shot.label, shot.putt);
-      });
-    }
     tracer.shots.forEach((shot, i) => {
       if (tracer.phase !== "overview" && i < tracer.landed) {
         this.drawTracerPath(shot, 1, false);
@@ -2316,9 +2326,9 @@ export class HoleMap {
     if (active && (tracer.phase === "ready" || tracer.phase === "fly")) {
       if (tracer.phase === "ready") this.drawOriginGlow(active.start);
       this.drawTracerMarker(active.start, active.label, active.putt);
-      if (tracer.phase === "fly") this.drawTracerPath(active, Math.max(0.02, tracer.t), true);
+      if (tracer.phase === "fly" && tracer.t > 0) this.drawTracerPath(active, tracer.t, true);
     }
-    if (active && tracer.phase === "fly" && (active.putt || tracer.t >= 1)) {
+    if (active && tracer.phase === "fly" && tracer.t > 0 && (active.putt || tracer.t >= 1)) {
       this.drawTracerYards(active);
     }
     if (tracer.pulse > 0 && tracer.landed > 0) {

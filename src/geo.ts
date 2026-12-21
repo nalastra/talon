@@ -95,6 +95,38 @@ export function lateralMissSide(origin: LatLng, target: LatLng, at: LatLng): "le
   return lateralCrossMeters(origin, target, at) > 0 ? "left" : "right";
 }
 
+/** Left/right of the hole centerline nearest the landing, so a dogleg keeps the golfer's side. */
+export function centerlineMissSide(hole: HoleData, at: LatLng): "left" | "right" {
+  const line = hole.routingLine.length >= 2 ? hole.routingLine : [hole.teePoint, hole.greenCenter];
+  let bestI = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < line.length - 1; i++) {
+    const a = line[i];
+    const b = line[i + 1];
+    const A = toLocalYards(a, at);
+    const B = toLocalYards(a, b);
+    const len2 = B.e * B.e + B.n * B.n;
+    let t = 0;
+    if (len2 > 1e-6) t = Math.max(0, Math.min(1, (A.e * B.e + A.n * B.n) / len2));
+    const e = A.e - B.e * t;
+    const n = A.n - B.n * t;
+    const d = Math.hypot(e, n);
+    if (d < bestD) {
+      bestD = d;
+      bestI = i;
+    }
+  }
+  const segA = line[bestI];
+  const segB = line[Math.min(line.length - 1, bestI + 1)];
+  if (yardsBetween(segA, segB) <= 1) return lateralMissSide(hole.teePoint, hole.greenCenter, at);
+  return lateralMissSide(segA, segB, at);
+}
+
+export function pinFitsHole(pin: LatLng, hole: HoleData): boolean {
+  if (pointInPolygon(pin, hole.greenPolygon)) return true;
+  return yardsBetween(pin, hole.greenCenter) <= 28;
+}
+
 export type GreenMissDir = "long" | "short" | "left" | "right";
 
 /** Miss relative to the approach line from origin to the pin, golfer facing the pin. */

@@ -1,7 +1,7 @@
 import {
   classifyGreenMiss,
   detectLie,
-  lateralMissSide,
+  centerlineMissSide,
   lieLabel,
   toLocalYards,
   yardsBetween,
@@ -81,7 +81,7 @@ export function teeMissSide(h: HoleScore, hole: HoleData, course: CourseData): M
   if (fwyHit(h, hole, course)) return "fairway";
   const at = landingPoint(h);
   if (!at) return "right";
-  return lateralMissSide(hole.teePoint, hole.greenCenter, at);
+  return centerlineMissSide(hole, at);
 }
 
 function landingLie(h: HoleScore, hole: HoleData, course: CourseData): Shot["lie"] {
@@ -401,21 +401,23 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     dots: driveHoles.flatMap((h) => {
       const hole = holeOf(h.number);
       const land = landingPoint(h);
-      if (!land) return [];
-      const axis = toLocalYards(hole.teePoint, hole.greenCenter);
+      const first = swingsOf(h)[0];
+      if (!land || !first) return [];
+      const origin = first.start;
+      const axis = toLocalYards(origin, hole.greenCenter);
       const len = Math.hypot(axis.e, axis.n) || 1;
       const fx = axis.e / len;
       const fy = axis.n / len;
-      const rel = toLocalYards(hole.teePoint, land);
-      const along = rel.e * fx + rel.n * fy;
+      const rel = toLocalYards(origin, land);
       const cross = fx * rel.n - fy * rel.e;
+      const yards = driveYards(h) ?? Math.max(0, rel.e * fx + rel.n * fy);
       return [{
-        yards: Math.max(0, along),
+        yards: Math.max(0, yards),
         lateralYards: -cross,
         side: teeMissSide(h, hole, course),
       }];
     }),
-    maxYards: Math.max(300, ...driveHoles.map((h) => driveYards(h) ?? 0)),
+    maxYards: Math.max(200, ...driveHoles.map((h) => driveYards(h) ?? 0)),
   };
 
   const girHits = played.filter((h) => girHit(h, holeOf(h.number), course));

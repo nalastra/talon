@@ -65,7 +65,7 @@ interface RawCourse {
   };
 }
 
-interface RawFile {
+export interface RawFile {
   courses: RawCourse[];
   attribution: string;
 }
@@ -221,13 +221,17 @@ function normalizeCourse(raw: RawCourse): CourseData {
 let cache: CourseData[] | null = null;
 let attribution = "";
 
+export function parseCourseFile(raw: RawFile): CourseData[] {
+  attribution = raw.attribution;
+  return raw.courses.map(normalizeCourse);
+}
+
 export async function loadCourses(): Promise<CourseData[]> {
   if (cache) return cache;
   const res = await fetch("./courses_data.json");
   if (!res.ok) throw new Error("Could not load course data");
   const raw = (await res.json()) as RawFile;
-  attribution = raw.attribution;
-  cache = raw.courses.map(normalizeCourse);
+  cache = parseCourseFile(raw);
   return cache;
 }
 
@@ -270,9 +274,16 @@ export function holeYardage(hole: HoleData, teeId: string): number {
  */
 export function selectedTeePoint(hole: HoleData, teeSets: TeeSet[], teeId: string): LatLng {
   const boxes = hole.tees
+    .filter((box) => yardsToGreen(box.center, hole) > 60)
     .slice()
     .sort((a, b) => yardsToGreen(b.center, hole) - yardsToGreen(a.center, hole));
   if (!boxes.length) return hole.teePoint;
+  const target = hole.yardages[teeId];
+  if (target && target > 0) {
+    return boxes
+      .slice()
+      .sort((a, b) => Math.abs(yardsToGreen(a.center, hole) - target) - Math.abs(yardsToGreen(b.center, hole) - target))[0].center;
+  }
   const ranked = teeSets
     .slice()
     .sort((a, b) => (hole.yardages[b.id] ?? b.totalYardage) - (hole.yardages[a.id] ?? a.totalYardage));
@@ -286,7 +297,7 @@ export function selectedTeePoint(hole: HoleData, teeSets: TeeSet[], teeId: strin
 function yardsToGreen(p: LatLng, hole: HoleData): number {
   const n = (hole.greenCenter.lat - p.lat) * 111320;
   const e = (hole.greenCenter.lng - p.lng) * 111320 * Math.cos((p.lat * Math.PI) / 180);
-  return Math.hypot(n, e);
+  return Math.hypot(n, e) * 1.0936133;
 }
 
 export function teeShortName(tee: TeeSet): string {

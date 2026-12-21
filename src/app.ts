@@ -10,7 +10,10 @@ import {
   teeShortName,
 } from "./courses";
 import { clubMark } from "./clubMark";
-import { recalculateHoleAndRound } from "./roundRecalc";
+import { recalculateHoleAndRound, recalculateRound } from "./roundRecalc";
+import { fairwayPlotY, fairwayScale, girDotPx, girPlotLayout } from "./dispersionPlot";
+import { scoredRoundTotals } from "./roundStats";
+import talonMarkUrl from "../public/talon-mark-tight.png?inline";
 import {
   bearingDeg,
   destination,
@@ -22,6 +25,7 @@ import {
   pointInPolygon,
   classifyGreenMiss,
   lateralMissSide,
+  pinFitsHole,
   suggestClub,
   unitSuffix,
   windRelativeLabel,
@@ -62,6 +66,7 @@ import {
 import type {
   CourseData,
   GpsFix,
+  HoleData,
   HoleScore,
   LatLng,
   Round,
@@ -109,7 +114,9 @@ let userPickedClub: string | null = null;
 let roundEdit = false;
 let roundView = false;
 let roundsCourseFilter = "all";
-let quickShotId: string | null = null;
+let clubSheetOpen = false;
+let viewEditReturn = false;
+let selectedPutt = -1;
 let gpsStale = false;
 let gpsStaleTimer = 0;
 let greenGpsNote = "";
@@ -173,9 +180,22 @@ function holeData(n = active?.currentHole ?? 1) {
   return course().holes[n - 1];
 }
 function currentPin(): LatLng {
-  const h = active?.holes[(active.currentHole ?? 1) - 1];
-  return pinOverride ?? h?.pin ?? holeData().pin;
+  const hole = holeData();
+  const stored = pinOverride ?? active?.holes[(active.currentHole ?? 1) - 1]?.pin ?? hole.pin;
+  if (pinFitsHole(stored, hole)) return stored;
+  if (pinFitsHole(hole.pin, hole)) return hole.pin;
+  return hole.greenCenter;
 }
+
+function repairRoundPins(round: Round): void {
+  const c = getCourse(courses, round.courseId);
+  for (const hs of round.holes) {
+    const hole = c.holes[hs.number - 1];
+    if (!hole || pinFitsHole(hs.pin, hole)) continue;
+    hs.pin = pinFitsHole(hole.pin, hole) ? { ...hole.pin } : { ...hole.greenCenter };
+  }
+}
+
 function uid(): string {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -266,21 +286,9 @@ function renumberHole(h: HoleScore): void {
   else relinkShots(h);
 }
 
-function assetUrl(file: string): string {
-  const page = new URL(document.baseURI);
-  if (!page.pathname.endsWith("/")) {
-    const leaf = page.pathname.slice(page.pathname.lastIndexOf("/") + 1);
-    page.pathname = leaf.includes(".")
-      ? page.pathname.slice(0, page.pathname.lastIndexOf("/") + 1)
-      : `${page.pathname}/`;
-  }
-  const base = new URL(import.meta.env.BASE_URL || "./", page);
-  return new URL(file, base).href;
-}
-
 function brandMarkHtml(size: number, className = ""): string {
   const cls = className ? ` class="${className}"` : "";
-  return `<img${cls} src="${assetUrl("talon-mark-tight.png")}" width="${size}" height="${size}" alt="" data-brand-mark />`;
+  return `<img${cls} src="${talonMarkUrl}" width="${size}" height="${size}" alt="" decoding="sync" data-brand-mark />`;
 }
 
 function bindBrandMarks(root: ParentNode = document): void {
@@ -493,8 +501,13 @@ export async function boot(): Promise<void> {
     rounds.unshift(buildSampleRound(courses));
     saveRounds(rounds);
   }
+  rounds.forEach((round) => repairRoundPins(round));
+  saveRounds(rounds);
   active = loadActiveRound();
-  if (active) active.holes.forEach((hole) => relinkShots(hole));
+  if (active) {
+    repairRoundPins(active);
+    active.holes.forEach((hole) => relinkShots(hole));
+  }
   const inRoundScreens: Screen[] = ["hole", "green", "scorecard", "shots", "settings"];
   if (active && !active.finishedAt && inRoundScreens.includes(prefs.screen)) {
     screen = prefs.screen === "green" ? "green" : "hole";
@@ -657,12 +670,11 @@ function courseCard(c: CourseData): string {
     <article class="course-card ${selected ? "selected" : ""}" data-course="${esc(c.id)}">
       <div class="course-head">
         <h2>${esc(c.displayName)}</h2>
-        <div class="meta">${selected ? "" : `${esc(c.city)} · `}Par ${c.par} · 18</div>
       </div>
       <div class="course-sub">${
         selected && t
-          ? `${esc(city)} · <b>Selected · ${esc(teeShortName(t))} Tees (${t.rating.toFixed(1)} / ${t.slope})</b>`
-          : esc(city)
+          ? `${esc(city)} · Par ${c.par} · 18 · <b>Selected · ${esc(teeShortName(t))} Tees (${t.rating.toFixed(1)} / ${t.slope})</b>`
+          : `${esc(city)} · Par ${c.par} · 18`
       }</div>
       ${
         selected
@@ -779,6 +791,15 @@ function armGpsStaleTimer(): void {
   }, 1000);
 }
 
+function resetEditState(): void {
+  roundEdit = false;
+  holeEdit = false;
+  viewEditReturn = false;
+  shotEditorOpen = false;
+  clubSheetOpen = false;
+  selectedShotId = null;
+}
+
 function startRound(): void {
   const c = getCourse(courses, prefs.courseId);
   const t = getTee(c, prefs.teeId);
@@ -806,7 +827,7 @@ function startRound(): void {
   shotEditorOpen = false;
   clubPicker = false;
   clearClubOverride();
-  roundEdit = false;
+  resetEditState();
   placeShot = false;
   placeFocus = false;
   player = prefs.mode === "live" ? null : { ...selectedTeePoint(c.holes[0], c.teeSets, t.id) };
@@ -995,7 +1016,7 @@ function renderSettings(): void {
 function renderRounds(): void {
   const visible = rounds.filter((round) => roundsCourseFilter === "all" || round.courseId === roundsCourseFilter);
   const finished = visible.filter((round) => round.finishedAt);
-  const totals = finished.map((round) => round.holes.reduce((sum, hole) => sum + holeStrokes(hole), 0));
+  const totals = scoredRoundTotals(visible);
   const avg = totals.length ? Math.round(totals.reduce((sum, n) => sum + n, 0) / totals.length) : null;
   const best = totals.length ? Math.min(...totals) : null;
   const chips = [
@@ -1191,6 +1212,7 @@ function renderScorecard(): void {
       playbackRound = active;
       active = null;
       roundView = false;
+      resetEditState();
       screen = "playback";
     } else {
       screen = "hole";
@@ -1462,6 +1484,7 @@ function openRoundEdit(round: Round): void {
   roundView = false;
   roundEdit = true;
   holeEdit = true;
+  viewEditReturn = false;
   playbackRound = round;
   active.currentHole = active.holes.find((h) => holeStrokes(h) > 0)?.number ?? 1;
   shotsHole = active.currentHole;
@@ -1490,7 +1513,7 @@ function exitRoundEdit(): void {
   roundEdit = false;
   roundView = false;
   holeEdit = false;
-  quickShotId = null;
+  clubSheetOpen = false;
   stopGps();
   screen = "playback";
   render();
@@ -1538,7 +1561,7 @@ function renderHole(): void {
           <div id="last-shot" class="last-shot" hidden></div>
           ${active.mode === "demo" && !roundEdit && !viewOnly() ? `<button class="demo-chip" data-act="reset-demo">PREVIEW</button>` : ""}
           ${roundEdit ? `<button class="done-edit-pill" data-act="done-edit">Done Editing</button>` : ""}
-          ${viewOnly() ? `<div class="view-pill">VIEW</div>` : ""}
+          ${viewOnly() ? `<button class="done-edit-pill" data-act="edit-from-view">Edit</button>` : ""}
         </div>
         <button class="gps-recenter" data-act="recenter" aria-label="Recenter map">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 19.2 19 12 15.4 4.8 19z" fill="currentColor"/></svg>
@@ -1547,7 +1570,7 @@ function renderHole(): void {
         <div id="gps-warn"></div>
         ${placeShot && !placeFocus ? placePromptHtml() : ""}
         ${placeFocus ? placeConfirmHtml() : ""}
-        ${shotEditorOpen ? `<div class="shot-adjust-hint">Slide map to adjust shot</div>` : ""}
+        ${shotEditorOpen ? `<div class="shot-adjust-hint" id="shot-adjust-readout">Slide the map to place the shot</div>` : ""}
         <div id="club-strip" class="club-strip ${clubPicker ? "open" : ""}"></div>
         <div class="dock" id="dock">
           <button data-act="shots">${shotChipLabel(shotCount)}</button>
@@ -1563,8 +1586,8 @@ function renderHole(): void {
           }
         </div>
         ${holePicker ? holePickerHtml(h.number) : ""}
-        ${shotEditorOpen ? shotEditorHtml() : ""}
-        ${quickShotId ? shotQuickHtml() : ""}
+        ${shotEditorOpen ? shotAdjustBarHtml() : ""}
+        ${clubSheetOpen ? shotClubSheetHtml() : ""}
       </div>
       <aside class="companion" id="companion"></aside>
       ${roundSheet ? roundSettingsHtml() : ""}
@@ -1587,6 +1610,13 @@ function renderHole(): void {
       refreshDock();
       refreshPlaceConfirm();
       if (shotEditorOpen && selectedShotId && active) {
+        const shot = active.holes[active.currentHole - 1].shots.find((item) => item.id === selectedShotId);
+        const at = map?.getCenter();
+        if (shot && at) {
+          shot.start = { ...at };
+          shot.origin = { ...at };
+          if (shot.lie !== "tee") shot.lie = detectLie(at, holeData(), course());
+        }
         renumberHole(active.holes[active.currentHole - 1]);
         refreshShotAdjustReadout();
         map?.requestDraw();
@@ -1600,7 +1630,7 @@ function renderHole(): void {
         updateHoleHud();
       }
     },
-    onShotTap: (id) => openShotQuick(id),
+    onShotTap: (id) => openShotEditor(id),
     onShotMoved: (id, at) => moveShotAt(id, at),
     onPlaceShot: (at) => onMapPlaceTap(at),
     onImagery: () => refreshAttrib(),
@@ -1609,9 +1639,15 @@ function renderHole(): void {
   if (!player) player = { ...teeSpot(h) };
   keepEditPlayerOnHole();
   syncMap(true);
+  requestAnimationFrame(() => {
+    if (screen === "hole" && map && !shotEditorOpen) syncMap(true);
+  });
   updateHoleHud();
   bindHole();
-  if (shotEditorOpen && selectedShotId) focusSelectedShot(!shotAdjustSnap);
+  if (shotEditorOpen && selectedShotId) {
+    focusSelectedShot(!shotAdjustSnap);
+    refreshShotAdjustReadout();
+  }
   shotAdjustSnap = false;
   if (liveGpsActive()) startGps();
   else stopGps();
@@ -1650,12 +1686,23 @@ function holePickerHtml(current: number): string {
     </div>`;
 }
 
+function holeFitBounds(h: HoleData): LatLng[] {
+  const hs = active?.holes[h.number - 1];
+  const shots = hs?.shots.flatMap((shot) => [shot.start, shot.end]) ?? [];
+  return [teeSpot(h), h.teePoint, currentPin(), h.greenCenter, h.greenFront, h.greenBack, ...h.greenPolygon, ...shots];
+}
+
 function syncMap(fit = false): void {
   if (!map || !active) return;
   const h = holeData();
-  const header = 12;
-  const sheet = document.querySelector<HTMLElement>(".shot-editor");
-  const dock = sheet ? Math.ceil(sheet.getBoundingClientRect().height) + 36 : 78;
+  const headerEl = document.querySelector<HTMLElement>(".hole-header");
+  const dockEl = document.querySelector<HTMLElement>(".dock");
+  const header = Math.ceil(headerEl?.getBoundingClientRect().height ?? 56) + 8;
+  const sheet = document.querySelector<HTMLElement>(".shot-adjust-bar");
+  const dock = sheet
+    ? Math.ceil(sheet.getBoundingClientRect().height) + 28
+    : Math.ceil(dockEl?.getBoundingClientRect().height ?? 78) + 8;
+  const framed = viewOnly() || roundEdit || holeEdit;
   map.setScene({
     course: course(),
     hole: h,
@@ -1672,6 +1719,7 @@ function syncMap(fit = false): void {
     shots: active.holes[h.number - 1].shots,
     fit,
     fitAnchor: teeSpot(h),
+    fitBounds: framed ? holeFitBounds(h) : undefined,
     frameTop: header,
     frameBottom: dock,
     view: "hole",
@@ -2243,11 +2291,12 @@ function bindHole(): void {
     else openClubPicker();
   });
   bindDoneEdit(app());
+  bindEditFromView(app());
   app().querySelector("[data-act=view-hole-back]")?.addEventListener("click", () => {
     screen = "scorecard";
     render();
   });
-  bindShotQuick();
+  bindShotAdjustBar();
   app().querySelector("[data-act=cancel-place]")?.addEventListener("click", () => cancelPlaceShot());
   app().querySelector("[data-act=place-here]")?.addEventListener("click", () => confirmPlaceShot());
   app().querySelector("[data-act=edit-back]")?.addEventListener("click", () => exitHoleEdit());
@@ -2261,7 +2310,6 @@ function bindHole(): void {
     }
     openShotEditor(last.id);
   });
-  bindShotEditor();
   syncSheetFocus();
   app().querySelector("[data-act=putt-minus]")?.addEventListener("click", () => bumpPutts(-1));
   app().querySelector("[data-act=putt-plus]")?.addEventListener("click", () => bumpPutts(1));
@@ -2522,6 +2570,8 @@ function jumpHole(n: number): void {
   selectedShotId = null;
   moveShotId = null;
   shotEditorOpen = false;
+  clubSheetOpen = false;
+  map?.endShotAdjust();
   const hs = active.holes[active.currentHole - 1];
   if (!roundEdit && n !== active.currentHole && (hs.putts > 0 || hs.holed)) hs.holed = true;
   active.currentHole = n;
@@ -2641,74 +2691,57 @@ function bindDoneEdit(root: ParentNode): void {
     el.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (roundEdit) exitRoundEdit();
+      if (viewEditReturn) finishViewEdit();
+      else if (roundEdit) exitRoundEdit();
       else exitHoleEdit();
     });
   });
 }
 
-function openShotQuick(id: string): void {
-  if (!active || viewOnly() || !(roundEdit || holeEdit)) return;
-  const shot = active.holes[active.currentHole - 1].shots.find((item) => item.id === id);
-  if (!shot || shot.putt) return;
-  quickShotId = id;
-  selectedShotId = id;
+function bindEditFromView(root: ParentNode): void {
+  root.querySelectorAll<HTMLElement>("[data-act=edit-from-view]").forEach((el) => {
+    const stop = (event: Event) => {
+      event.stopPropagation();
+    };
+    el.addEventListener("pointerdown", stop);
+    el.addEventListener("pointerup", stop);
+    el.addEventListener("touchstart", stop, { passive: true });
+    el.addEventListener("touchend", stop, { passive: true });
+    el.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      enterEditFromView();
+    });
+  });
+}
+
+function enterEditFromView(): void {
+  if (!active || !viewOnly()) return;
+  viewEditReturn = true;
+  roundView = false;
+  roundEdit = true;
+  holeEdit = true;
+  editReturn = "scorecard";
   shotEditorOpen = false;
+  clubSheetOpen = false;
+  selectedShotId = null;
   render();
 }
 
-function shotQuickHtml(): string {
-  if (!active || !quickShotId) return "";
-  const shot = active.holes[active.currentHole - 1].shots.find((item) => item.id === quickShotId);
-  if (!shot) return "";
-  return `<section class="shot-quick" role="dialog" aria-label="Edit shot club">
-    <div class="shot-quick-head">
-      <strong>${esc(clubMark(shot.club))} · Shot ${shot.index}</strong>
-      <button class="shot-x" data-act="close-quick" aria-label="Close">×</button>
-    </div>
-    <div class="shot-quick-clubs">
-      ${bagClubs().map((club) => `<button class="${club.name === shot.club ? "on" : ""}" data-quick-club="${esc(club.name)}">${esc(clubLabel(club.name))}</button>`).join("")}
-    </div>
-    <div class="shot-quick-foot">
-      <button class="danger-text" data-act="delete-quick">Delete shot</button>
-      <button data-act="close-quick">Done</button>
-    </div>
-  </section>`;
-}
-
-function bindShotQuick(): void {
-  if (!quickShotId || !active) return;
-  const hs = active.holes[active.currentHole - 1];
-  app().querySelectorAll("[data-act=close-quick]").forEach((el) => {
-    el.addEventListener("click", (event) => {
-      event.stopPropagation();
-      quickShotId = null;
-      selectedShotId = null;
-      render();
-    });
-  });
-  app().querySelectorAll<HTMLElement>("[data-quick-club]").forEach((el) => {
-    el.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const shot = hs.shots.find((item) => item.id === quickShotId);
-      if (!shot) return;
-      shot.club = el.dataset.quickClub || shot.club;
-      quickShotId = null;
-      selectedShotId = null;
-      renumberHole(hs);
-      persist();
-      render();
-    });
-  });
-  app().querySelector("[data-act=delete-quick]")?.addEventListener("click", (event) => {
-    event.stopPropagation();
-    hs.shots = hs.shots.filter((item) => item.id !== quickShotId);
-    quickShotId = null;
-    selectedShotId = null;
-    renumberHole(hs);
-    persist();
-    render();
-  });
+function finishViewEdit(): void {
+  if (!active) return;
+  persistGreenIfNeeded();
+  recalculateRound(active, course());
+  persist();
+  const holeNo = active.currentHole;
+  viewEditReturn = false;
+  roundEdit = false;
+  holeEdit = false;
+  shotEditorOpen = false;
+  clubSheetOpen = false;
+  selectedShotId = null;
+  map?.endShotAdjust();
+  openHoleView(holeNo);
 }
 
 function openHoleView(holeNo: number): void {
@@ -2718,9 +2751,12 @@ function openHoleView(holeNo: number): void {
   roundView = true;
   roundEdit = false;
   holeEdit = false;
-  quickShotId = null;
+  viewEditReturn = false;
   shotEditorOpen = false;
+  clubSheetOpen = false;
   selectedShotId = null;
+  selectedPutt = -1;
+  pinOverride = null;
   target = null;
   const last = swingsOf(active.holes[holeNo - 1]).at(-1);
   player = last ? { ...last.start } : { ...teeSpot(holeData(holeNo)) };
@@ -2732,15 +2768,16 @@ function openShotEditor(id: string): void {
   if (!active || viewOnly()) return;
   const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === id);
   if (!shot || shot.putt) return;
-  const switching = shotEditorOpen && Boolean(map) && screen === "hole" && Boolean(document.querySelector(".shot-editor"));
+  const switching = shotEditorOpen && Boolean(map) && screen === "hole" && Boolean(document.querySelector(".shot-adjust-bar"));
   selectedShotId = id;
   shotEditorOpen = true;
+  clubSheetOpen = false;
   clubPicker = false;
   moveShotId = null;
   holePicker = false;
   screen = "hole";
   if (switching) {
-    refreshShotEditor();
+    refreshShotAdjustBar();
     syncMap();
     focusSelectedShot(true);
     return;
@@ -2752,86 +2789,135 @@ function focusSelectedShot(animate: boolean): void {
   if (!map || !active || !selectedShotId || !shotEditorOpen) return;
   const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
   if (!shot) return;
-  const editor = document.querySelector<HTMLElement>(".shot-editor");
-  const inset = editor ? Math.round(editor.getBoundingClientRect().height) : 0;
+  const bar = document.querySelector<HTMLElement>(".shot-adjust-bar");
+  const inset = bar ? Math.round(bar.getBoundingClientRect().height) : 64;
   map.beginShotAdjust({ ...shot.start }, inset, animate);
 }
 
-function refreshShotAdjustReadout(): void {
-  if (!active || !selectedShotId) return;
-  const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
-  const label = document.querySelector(".shot-editor-head strong");
-  if (!shot || !label) return;
-  label.innerHTML = `Shot ${shot.index} · ${esc(clubLabel(shot.club))} <span class="shot-yds">${esc(shotYards(shot))}</span>`;
-}
-
-function refreshShotEditor(): void {
-  const pane = document.querySelector(".map-pane");
-  const existing = pane?.querySelector(".shot-editor");
-  if (!pane || !existing) return;
-  existing.outerHTML = shotEditorHtml();
-  bindShotEditor();
-}
-
-function shotYards(shot: Shot): string {
-  if (shot.distanceYards >= 1) return `${Math.round(shot.distanceYards)} yd`;
-  if (player) {
-    const live = yardsBetween(shot.start, player);
-    if (live >= 1) return `${Math.round(live)} yd`;
-  }
-  return "—";
-}
-
-function shotEditorHtml(): string {
-  if (!active || !selectedShotId) return "";
+function shotAdjustReadoutText(): string {
+  if (!active || !selectedShotId) return "Slide the map to place the shot";
   const hs = active.holes[active.currentHole - 1];
   const shot = hs.shots.find((s) => s.id === selectedShotId);
+  if (!shot) return "Slide the map to place the shot";
+  const length = shot.distanceYards > 0 ? shot.distanceYards : yardsBetween(shot.start, shot.end);
+  const toPin = yardsBetween(shot.start, currentPin());
+  const lengthLabel = length < 15 ? `${Math.max(1, Math.round(length * 3))} ft` : `${Math.round(length)} yd`;
+  const pinLabel = toPin < 15 ? `${Math.max(1, Math.round(toPin * 3))} ft` : `${Math.round(toPin)} yd`;
+  return `${clubLabel(shot.club)} · ${lengthLabel} · ${pinLabel} to pin`;
+}
+
+function refreshShotAdjustReadout(): void {
+  const label = document.getElementById("shot-adjust-readout");
+  if (label) label.textContent = shotAdjustReadoutText();
+}
+
+function shotAdjustBarHtml(): string {
+  if (!active || !selectedShotId) return "";
+  const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
   if (!shot) return "";
-  const penalty = shot.penalty ?? 0;
-  const nextIndex = shot.index + 1 + penalty;
-  const lies: Shot["lie"][] = ["tee", "fairway", "rough", "sand", "green"];
-  const yards = shotYards(shot);
-  return `<section class="shot-editor" role="dialog" aria-label="Shot editor">
-    <div class="grabber" aria-hidden="true"></div>
-    <div class="shot-editor-head">
-      <strong>Shot ${shot.index} · ${esc(clubLabel(shot.club))} <span class="shot-yds">${esc(yards)}</span></strong>
-      <div class="shot-switch">
-        ${swingsOf(hs)
-          .map((s) => `<button class="${s.id === shot.id ? "on" : ""}" data-shot-jump="${esc(s.id)}">${s.index}</button>`)
-          .join("")}
-      </div>
-      <button class="shot-x" data-act="close-editor" aria-label="Close">×</button>
+  return `<div class="shot-adjust-bar" role="toolbar" aria-label="Shot adjust">
+    <button data-act="change-club">Change Club</button>
+    <button class="danger-text" data-act="delete-shot">Delete</button>
+    <button class="shot-adjust-done" data-act="shot-adjust-done">Done</button>
+  </div>`;
+}
+
+function shotClubSheetHtml(): string {
+  if (!active || !selectedShotId || !clubSheetOpen) return "";
+  const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
+  if (!shot) return "";
+  return `<section class="shot-club-sheet" role="dialog" aria-label="Change club">
+    <div class="shot-quick-head">
+      <strong>Change Club · ${esc(clubLabel(shot.club))}</strong>
+      <button class="shot-x" data-act="close-club-sheet" aria-label="Close">×</button>
     </div>
-    <div class="editor-label">CLUB</div>
-    <div class="club-scroll editor-clubs">
-      ${bagClubs()
-        .map((c) => `<button class="${c.name === shot.club ? "on" : ""}" data-edit-club="${esc(c.name)}">${esc(clubLabel(c.name))}</button>`)
-        .join("")}
-    </div>
-    <div class="editor-label">LIE</div>
-    <div class="lie-seg editor-lies">
-      ${lies
-        .map((lie) => `<button class="${shot.lie === lie ? "on" : ""}" data-edit-lie="${lie}">${lie === "sand" ? "Sand" : lieLabel(lie)}</button>`)
-        .join("")}
-    </div>
-    <div class="penalty-fast">
-      <div class="penalty-copy">
-        <span>PENALTY</span>
-        ${penalty > 0 ? `<p class="penalty-help">Next shot → Shot ${nextIndex}</p>` : ""}
-      </div>
-      <div class="penalty-step ${penalty > 0 ? "hot" : ""}">
-        <button data-pen-step="-1" ${penalty === 0 ? "disabled" : ""} aria-label="Fewer penalty strokes">−</button>
-        <span class="penalty-val">${penalty === 0 ? "0" : `+${penalty}`}</span>
-        <button data-pen-step="1" aria-label="More penalty strokes">+</button>
-      </div>
-    </div>
-    <div class="shot-editor-foot">
-      <button class="danger-text" data-act="delete-shot">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V5.6A1.6 1.6 0 0 1 11.1 4h1.8a1.6 1.6 0 0 1 1.6 1.6V7M8 7l.7 12.1A1.6 1.6 0 0 0 10.3 20.6h3.4a1.6 1.6 0 0 0 1.6-1.5L16 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        Delete
-      </button>
+    <div class="shot-quick-clubs">
+      ${bagClubs().map((club) => `<button class="${club.name === shot.club ? "on" : ""}" data-adjust-club="${esc(club.name)}">${esc(clubLabel(club.name))}</button>`).join("")}
     </div>
   </section>`;
+}
+
+function refreshShotAdjustBar(): void {
+  const pane = document.querySelector(".map-pane");
+  const existing = pane?.querySelector(".shot-adjust-bar");
+  if (!pane) return;
+  if (existing) existing.outerHTML = shotAdjustBarHtml();
+  else pane.insertAdjacentHTML("beforeend", shotAdjustBarHtml());
+  pane.querySelector(".shot-club-sheet")?.remove();
+  if (clubSheetOpen) pane.insertAdjacentHTML("beforeend", shotClubSheetHtml());
+  bindShotAdjustBar();
+  refreshShotAdjustReadout();
+}
+
+function closeShotAdjust(commit: boolean): void {
+  if (commit && active) {
+    renumberHole(active.holes[active.currentHole - 1]);
+    persist();
+  }
+  shotEditorOpen = false;
+  clubSheetOpen = false;
+  selectedShotId = null;
+  map?.endShotAdjust();
+  render();
+}
+
+function bindShotAdjustBar(): void {
+  if (!shotEditorOpen || !active) return;
+  const stop = (event: Event) => {
+    event.stopPropagation();
+  };
+  const bar = app().querySelector<HTMLElement>(".shot-adjust-bar");
+  bar?.addEventListener("pointerdown", stop);
+  bar?.addEventListener("touchstart", stop, { passive: true });
+  app().querySelector("[data-act=change-club]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clubSheetOpen = true;
+    refreshShotAdjustBar();
+  });
+  app().querySelector("[data-act=delete-shot]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!active || !selectedShotId) return;
+    const hs = active.holes[active.currentHole - 1];
+    hs.shots = hs.shots.filter((s) => s.id !== selectedShotId);
+    closeShotAdjust(true);
+  });
+  app().querySelector("[data-act=shot-adjust-done]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeShotAdjust(true);
+  });
+  app().querySelector("[data-act=close-club-sheet]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clubSheetOpen = false;
+    refreshShotAdjustBar();
+  });
+  app().querySelectorAll<HTMLElement>("[data-adjust-club]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!active || !selectedShotId) return;
+      const shot = active.holes[active.currentHole - 1].shots.find((s) => s.id === selectedShotId);
+      if (!shot) return;
+      shot.club = el.dataset.adjustClub || shot.club;
+      clubSheetOpen = false;
+      refreshShotAdjustBar();
+      syncMap();
+      map?.requestDraw();
+    });
+  });
+  scrollSelectedClubChip();
+}
+
+function scrollSelectedClubChip(): void {
+  if (!clubSheetOpen) return;
+  const strip = app().querySelector<HTMLElement>(".shot-club-sheet .shot-quick-clubs");
+  const chip = strip?.querySelector<HTMLElement>("button.on") ?? null;
+  requestAnimationFrame(() => {
+    chip?.scrollIntoView({ inline: "center", block: "nearest" });
+  });
 }
 
 function centerClubChip(strip: HTMLElement | null, chip: HTMLElement | null): void {
@@ -2846,70 +2932,6 @@ function centerClubChip(strip: HTMLElement | null, chip: HTMLElement | null): vo
     const chipBox = chip.getBoundingClientRect();
     const delta = chipBox.left + chipBox.width / 2 - (stripBox.left + stripBox.width / 2);
     strip.scrollLeft += delta;
-  });
-}
-
-function bindShotEditor(): void {
-  if (!shotEditorOpen || !active) return;
-  const clubs = document.querySelector<HTMLElement>(".editor-clubs");
-  const onClub = clubs?.querySelector<HTMLElement>("button.on") ?? null;
-  if (clubs && onClub && onClub !== clubs.querySelector("button")) {
-    onClub.scrollIntoView({ inline: "nearest", block: "nearest" });
-  } else if (clubs) clubs.scrollLeft = 0;
-  const hs = active.holes[active.currentHole - 1];
-  app().querySelector("[data-act=close-editor]")?.addEventListener("click", () => {
-    shotEditorOpen = false;
-    selectedShotId = null;
-    render();
-  });
-  app().querySelectorAll<HTMLElement>("[data-shot-jump]").forEach((el) => {
-    el.addEventListener("click", () => openShotEditor(el.dataset.shotJump!));
-  });
-  app().querySelectorAll<HTMLElement>("[data-edit-club]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const shot = hs.shots.find((s) => s.id === selectedShotId);
-      if (!shot) return;
-      shot.club = el.dataset.editClub || shot.club;
-      renumberHole(hs);
-      persist();
-      shotAdjustSnap = true;
-      render();
-    });
-  });
-  app().querySelectorAll<HTMLElement>("[data-edit-lie]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const shot = hs.shots.find((s) => s.id === selectedShotId);
-      if (!shot) return;
-      shot.lie = (el.dataset.editLie as Shot["lie"]) || shot.lie;
-      renumberHole(hs);
-      persist();
-      shotAdjustSnap = true;
-      render();
-    });
-  });
-  app().querySelectorAll<HTMLElement>("[data-pen-step]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const shot = hs.shots.find((s) => s.id === selectedShotId);
-      if (!shot) return;
-      const step = Number(el.dataset.penStep);
-      const next = Math.max(0, (shot.penalty ?? 0) + step);
-      if (next === (shot.penalty ?? 0)) return;
-      shot.penalty = next;
-      renumberHole(hs);
-      persist();
-      shotAdjustSnap = true;
-      render();
-    });
-  });
-  app().querySelector("[data-act=delete-shot]")?.addEventListener("click", () => {
-    if (!selectedShotId) return;
-    hs.shots = hs.shots.filter((s) => s.id !== selectedShotId);
-    renumberHole(hs);
-    selectedShotId = null;
-    shotEditorOpen = false;
-    moveShotId = null;
-    persist();
-    render();
   });
 }
 
@@ -3009,7 +3031,7 @@ function renderGreenView(): void {
           ${liveGpsActive() ? `<button class="lock-pin" data-act="lock-gps">Lock Pin at GPS</button>` : ""}
         </div>
         ${roundEdit ? `<button class="done-edit-pill" data-act="done-edit">Done Editing</button>` : ""}
-        ${viewOnly() ? `<div class="view-pill">VIEW</div>` : ""}
+        ${viewOnly() ? `<button class="done-edit-pill" data-act="edit-from-view">Edit</button>` : ""}
         <div id="green-gps-note" class="gps-warn" hidden></div>
       </header>
       <div class="green-dock">
@@ -3019,6 +3041,7 @@ function renderGreenView(): void {
           <button data-act="putt-plus">+</button>
         </div>
         <button class="ghost" data-act="add-putt">+ Add Putt</button>`}
+        ${!viewOnly() && selectedPutt >= 0 ? `<button class="ghost" data-act="delete-putt">Delete</button>` : ""}
         <button class="cta done-pill" data-act="done">Done</button>
       </div>
     </div>`;
@@ -3042,13 +3065,11 @@ function renderGreenView(): void {
     },
     onPlacePutt: (p) => placeLoggedPutt(p),
     onPuttTap: (index) => {
-      if (!roundEdit || viewOnly()) return;
-      greenPutts.splice(index, 1);
-      persistGreenPutts();
+      if (viewOnly() || !(roundEdit || holeEdit)) return;
+      selectedPutt = index;
       syncGreen();
-      paintGreenSg();
-      const label = document.getElementById("putt-label");
-      if (label && active) label.textContent = puttCountLabel(active.holes[active.currentHole - 1].putts);
+      const del = app().querySelector("[data-act=delete-putt]");
+      if (!del) render();
     },
     onImagery: () => refreshAttrib(),
   });
@@ -3059,11 +3080,20 @@ function renderGreenView(): void {
   if (liveGpsActive()) startGps();
   else stopGps();
   bindDoneEdit(app());
+  bindEditFromView(app());
   app().querySelector("[data-act=back]")?.addEventListener("click", () => {
     const marks = map?.getPuttMarks();
     if (marks) greenPutts = marks.map((p) => ({ ...p }));
     persistGreenPutts();
+    selectedPutt = -1;
     screen = "hole";
+    render();
+  });
+  app().querySelector("[data-act=delete-putt]")?.addEventListener("click", () => {
+    if (selectedPutt < 0 || selectedPutt >= greenPutts.length) return;
+    greenPutts.splice(selectedPutt, 1);
+    selectedPutt = -1;
+    persistGreenPutts();
     render();
   });
   app().querySelector("[data-act=done]")?.addEventListener("click", () => commitGreenPutts());
@@ -3071,12 +3101,10 @@ function renderGreenView(): void {
   app().querySelector("[data-act=add-putt]")?.addEventListener("click", () => placeLoggedPutt());
   app().querySelector("[data-act=putt-minus]")?.addEventListener("click", () => {
     if (greenPutts.length) greenPutts.pop();
+    selectedPutt = -1;
     hs.putts = greenPutts.length;
     persistGreenPutts();
-    const label = document.getElementById("putt-label");
-    if (label) label.textContent = puttCountLabel(hs.putts);
-    syncGreen();
-    paintGreenSg();
+    render();
   });
   app().querySelector("[data-act=putt-plus]")?.addEventListener("click", () => placeLoggedPutt());
 }
@@ -3094,6 +3122,7 @@ function syncGreen(): void {
     demoDrag: false,
     view: "green",
     puttMarks: greenPutts,
+    selectedPutt,
     approachTarget: approachTarget ?? h.greenCenter,
     liveGps: liveGpsActive() && Boolean(gps),
     gpsAccuracyM: gps?.accuracy ?? 0,
@@ -3144,6 +3173,7 @@ function commitGreenPutts(): void {
     if (marks) greenPutts = marks.map((p) => ({ ...p }));
     persistGreenPutts();
   }
+  selectedPutt = -1;
   screen = "hole";
   render();
 }
@@ -3862,29 +3892,18 @@ function drillBodyHtml(a: RoundAnalytics): string {
 }
 
 function fairwayPlotHtml(f: RoundAnalytics["fwy"]): string {
-  const maxYd = Math.max(300, f.maxYards || 300);
-  const top = 28;
-  const bottom = 318;
+  const scale = fairwayScale(f.dots.map((dot) => dot.yards));
   const mid = 160;
-  const yFor = (yards: number) => bottom - (Math.max(0, Math.min(maxYd, yards)) / maxYd) * (bottom - top);
+  const yFor = (yards: number) => fairwayPlotY(yards, scale.maxYards);
   const xFor = (lateral: number) => mid + Math.max(-118, Math.min(118, lateral * 2.4));
-  const arcs = [150, 200, 250, 300].filter((yards) => yards <= maxYd + 10).map((yards) => {
+  const arcs = scale.arcs.map((yards) => {
     const y = yFor(yards);
     return `<path d="M42 ${y.toFixed(1)} Q160 ${(y - 16).toFixed(1)} 278 ${y.toFixed(1)}" fill="none" stroke="rgba(245,248,251,0.28)" stroke-width="1.2"/>
       <text x="286" y="${(y + 4).toFixed(1)}" fill="#8FA3B8" font-size="11" font-weight="700">${yards}</text>`;
   }).join("");
-  const placed: Array<{ x: number; y: number }> = [];
   const dots = f.dots.map((dot) => {
-    let x = xFor(dot.lateralYards);
-    let y = yFor(dot.yards);
-    let bump = 0;
-    while (placed.some((prev) => Math.hypot(prev.x - x, prev.y - y) < 9) && bump < 8) {
-      bump += 1;
-      const angle = bump * 2.2;
-      x = xFor(dot.lateralYards) + Math.cos(angle) * bump * 4.5;
-      y = yFor(dot.yards) + Math.sin(angle) * bump * 4.5;
-    }
-    placed.push({ x, y });
+    const x = xFor(dot.lateralYards);
+    const y = yFor(dot.yards);
     const fill = dot.side === "fairway" ? "#2DD4BF" : dot.side === "left" ? "#F5B73B" : "#FB7185";
     return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.2" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>`;
   }).join("");
@@ -3900,61 +3919,22 @@ function fairwayPlotHtml(f: RoundAnalytics["fwy"]): string {
 }
 
 function girPlotHtml(dots: RoundAnalytics["gir"]["dots"]): string {
-  const cx = 160;
-  const cy = 168;
-  const ftPx = 2.15;
-  const greenRx = 78;
-  const greenRy = 68;
-  const placed: Array<{ x: number; y: number; hit: boolean }> = [];
-  dots.forEach((dot, index) => {
-    const xFt = dot.x * 3;
-    const yFt = dot.y * 3;
-    let x = xFt * ftPx;
-    let y = -yFt * ftPx;
-    if (dot.hit) {
-      const norm = Math.hypot(x / (greenRx - 10), y / (greenRy - 10));
-      if (norm > 1) {
-        x /= norm;
-        y /= norm;
-      }
-    } else {
-      const dir = dot.miss ?? "short";
-      const norm = Math.hypot(x / (greenRx + 16), y / (greenRy + 16));
-      if (norm < 1.08) {
-        const scale = norm < 0.08 ? 0 : 1.18 / Math.max(norm, 0.08);
-        if (norm < 0.08) {
-          x = dir === "left" ? -(greenRx + 22) : dir === "right" ? greenRx + 22 : 0;
-          y = dir === "long" ? -(greenRy + 22) : dir === "short" ? greenRy + 22 : greenRy + 22;
-        } else {
-          x *= scale;
-          y *= scale;
-        }
-      }
-      x = Math.max(-132, Math.min(132, x));
-      y = Math.max(-132, Math.min(132, y));
-    }
-    let px = cx + x;
-    let py = cy + y;
-    let bump = 0;
-    while (placed.some((prev) => Math.hypot(prev.x - px, prev.y - py) < 11) && bump < 8) {
-      bump += 1;
-      px = cx + x + ((index + bump) % 2 === 0 ? -1 : 1) * bump * 7;
-      py = cy + y + (dot.hit ? -1 : 1) * bump * 5;
-    }
-    placed.push({ x: px, y: py, hit: dot.hit });
-  });
+  const layout = girPlotLayout(dots);
   const rings = [10, 20, 30].map((ft, i) => {
-    const r = ft * ftPx;
-    const labelX = cx + (i === 1 ? -r - 28 : r + 4);
-    return `<circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
-      <text x="${labelX}" y="${cy - r + 12}" fill="rgba(245,248,251,0.72)" font-size="10" font-weight="700">${ft} ft</text>`;
+    const r = ft * layout.ftPx;
+    const labelX = layout.cx + (i === 1 ? -r - 28 : r + 4);
+    return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
+      <text x="${labelX}" y="${layout.cy - r + 12}" fill="rgba(245,248,251,0.72)" font-size="10" font-weight="700">${ft} ft</text>`;
   }).join("");
-  const marks = placed.map((dot) => `<circle cx="${dot.x.toFixed(1)}" cy="${dot.y.toFixed(1)}" r="5" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>`).join("");
+  const marks = dots.map((dot) => {
+    const pt = girDotPx(dot, layout);
+    return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="5" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>`;
+  }).join("");
   return `<svg class="gir-plot" viewBox="0 0 320 330" aria-hidden="true">
     <path d="M160 42 C214 38 268 78 274 138 C282 206 246 268 188 286 C132 304 62 276 46 214 C30 150 62 78 112 52 C128 44 144 44 160 42 Z" fill="#245c38"/>
     <path d="M160 58 C206 56 250 90 254 140 C260 196 230 248 182 262 C134 276 78 252 66 204 C54 154 80 96 122 72 C134 64 146 60 160 58 Z" fill="#1f8a4c" stroke="rgba(255,255,255,0.2)" stroke-width="1.5"/>
     ${rings}
-    <circle cx="${cx}" cy="${cy}" r="3.4" fill="#0D131A"/>
+    <circle cx="${layout.cx}" cy="${layout.cy}" r="3.4" fill="#0D131A"/>
     <path d="M160 168 V112" stroke="#F5B73B" stroke-width="2.4"/>
     <path d="M160 112 h22 l-6 8 6 8 h-22 z" fill="#F5B73B"/>
     ${marks}
@@ -4304,25 +4284,48 @@ function nextPlayedHole(round: Round, from: number): number | null {
   return next?.number ?? null;
 }
 
-function holeResultLabel(score: number, par: number): string {
+function holeResultName(score: number, par: number): string {
+  if (score === 1) return "HOLE IN ONE";
   const d = score - par;
-  const name = d <= -2 ? "EAGLE" : d === -1 ? "BIRDIE" : d === 0 ? "PAR" : d === 1 ? "BOGEY" : "DOUBLE";
-  return `${name} · ${score}`;
+  if (d <= -3) return "ALBATROSS";
+  if (d === -2) return "EAGLE";
+  if (d === -1) return "BIRDIE";
+  if (d === 0) return "PAR";
+  if (d === 1) return "BOGEY";
+  return "DOUBLE+";
+}
+
+function holeResultLabel(score: number, par: number): string {
+  return `${holeResultName(score, par)} · ${score}`;
 }
 
 function holeResultTone(score: number, par: number): string {
+  if (score === 1) return "ace";
   const d = score - par;
-  if (d <= -2) return "eagle";
+  if (d <= -3) return "albatross";
+  if (d === -2) return "eagle";
   if (d === -1) return "birdie";
   if (d === 0) return "par";
   if (d === 1) return "bogey";
   return "dbl";
 }
 
+function syncTracerBadge(badge: HTMLElement, hs: HoleScore): void {
+  const key = `${tracerHole}:${holeStrokes(hs)}:${hs.par}`;
+  const reveal = tracerPhase === "badge" && badge.hidden;
+  if (badge.dataset.badgeKey === key && !reveal) return;
+  badge.dataset.badgeKey = key;
+  badge.className = `tracer-badge ${holeResultTone(holeStrokes(hs), hs.par)}`;
+  badge.innerHTML = holeResultBadge(holeStrokes(hs), hs.par);
+}
+
 function holeResultBadge(score: number, par: number): string {
-  const d = score - par;
-  const name = d <= -2 ? "EAGLE" : d === -1 ? "BIRDIE" : d === 0 ? "PAR" : d === 1 ? "BOGEY" : "DOUBLE+";
-  return `<span class="score-name">${name}</span><strong>${score}</strong>`;
+  const tone = holeResultTone(score, par);
+  const celebrate = tone === "birdie" || tone === "eagle" || tone === "albatross" || tone === "ace";
+  const sparkle = celebrate
+    ? `<i class="spark s1"></i><i class="spark s2"></i><i class="spark s3"></i><i class="spark s4"></i><i class="spark s5"></i><i class="spark s6"></i>`
+    : "";
+  return `${sparkle}<span class="score-name">${holeResultName(score, par)}</span><strong>${score}</strong>`;
 }
 
 function tracerScoreText(round: Round): string {
@@ -4447,8 +4450,8 @@ function beginTracerHole(holeNo: number, play: boolean): void {
   tracerPulse = 0;
   tracerHold = 0;
   tracerZoom = 0;
-  tracerPhase = !tracerShots.length ? "done" : "overview";
-  tracerHold = tracerPhase === "overview" ? 900 / replaySpeed : 0;
+  tracerPhase = !tracerShots.length ? "done" : tracerShots[0]?.putt ? "zoom" : "fly";
+  tracerHold = 0;
   tracerPlaying = play && tracerShots.length > 0;
   tracerPicker = false;
 }
@@ -4538,9 +4541,8 @@ function refreshTracer(): void {
   if (meta) meta.textContent = `PAR ${hs.par} · ${holeYardage(hole, round.teeId)}y`;
   const badge = document.getElementById("tracer-badge");
   if (badge) {
+    syncTracerBadge(badge, hs);
     badge.hidden = true;
-    badge.className = `tracer-badge ${holeResultTone(holeStrokes(hs), hs.par)}`;
-    badge.innerHTML = holeResultBadge(holeStrokes(hs), hs.par);
     screenEl.classList.remove("hole-enter");
     void screenEl.offsetWidth;
     screenEl.classList.add("hole-enter");
@@ -4631,8 +4633,7 @@ function paintTracer(round: Round): void {
   const badge = document.getElementById("tracer-badge");
   if (badge) {
     const hs = round.holes[tracerHole - 1];
-    badge.className = `tracer-badge ${holeResultTone(holeStrokes(hs), hs.par)}`;
-    badge.innerHTML = holeResultBadge(holeStrokes(hs), hs.par);
+    syncTracerBadge(badge, hs);
     badge.hidden = tracerPhase !== "badge";
   }
   const play = document.querySelector("[data-act=tracer-play]");

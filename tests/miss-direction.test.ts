@@ -4,11 +4,15 @@ import { describe, it } from "node:test";
 import {
   classifyGreenMiss,
   bearingDeg,
+  centerlineMissSide,
   destination,
   lateralCrossMeters,
   lateralMissSide,
+  yardsBetween,
 } from "../src/geo";
-import type { LatLng } from "../src/types";
+import { parseCourseFile, type RawFile } from "../src/courses";
+import { teeMissSide } from "../src/roundAnalytics";
+import type { HoleData, HoleScore, LatLng, Shot } from "../src/types";
 
 const ORIGIN: LatLng = { lat: 38.06, lng: -121.39 };
 
@@ -65,20 +69,111 @@ describe("east-north cross product", () => {
   });
 });
 
+function pointAlong(line: LatLng[], yards: number): { at: LatLng; bearing: number } {
+  let left = yards;
+  for (let i = 0; i < line.length - 1; i++) {
+    const seg = yardsBetween(line[i], line[i + 1]);
+    if (left <= seg || i === line.length - 2) {
+      const t = seg > 0 ? Math.min(1, left / seg) : 0;
+      return {
+        at: {
+          lat: line[i].lat + (line[i + 1].lat - line[i].lat) * t,
+          lng: line[i].lng + (line[i + 1].lng - line[i].lng) * t,
+        },
+        bearing: bearingDeg(line[i], line[i + 1]),
+      };
+    }
+    left -= seg;
+  }
+  return { at: line[line.length - 1], bearing: 0 };
+}
+
 describe("Reserve Hole 9", () => {
-  it("registers a drive into the left rough as Left", () => {
-    const raw = JSON.parse(readFileSync("public/courses_data.json", "utf8")) as {
-      courses: Array<{ id: string; holes: Array<{ number: number; teePoint: [number, number]; greenCenter: [number, number] }> }>;
-    };
-    const hole = raw.courses.find((course) => course.id === "reserve-spanos-park")?.holes.find((item) => item.number === 9);
+  it("registers a 165 yd drive left of the dogleg centerline as Left Rough", () => {
+    const raw = JSON.parse(readFileSync("public/courses_data.json", "utf8")) as RawFile;
+    const course = parseCourseFile(raw).find((item) => item.id === "reserve-spanos-park");
+    assert.ok(course);
+    const hole = course.holes.find((item) => item.number === 9);
     assert.ok(hole);
-    const tee = { lat: hole.teePoint[0], lng: hole.teePoint[1] };
-    const green = { lat: hole.greenCenter[0], lng: hole.greenCenter[1] };
-    const heading = bearingDeg(tee, green);
-    const along = destination(tee, heading, 220);
-    const leftRough = destination(along, (heading - 90 + 360) % 360, 32);
-    const rightRough = destination(along, (heading + 90) % 360, 32);
-    assert.equal(lateralMissSide(tee, green, leftRough), "left");
-    assert.equal(lateralMissSide(tee, green, rightRough), "right");
+    const along = pointAlong(hole.routingLine, 165);
+    const leftRough = destination(along.at, (along.bearing - 90 + 360) % 360, 22);
+    const rightRough = destination(along.at, (along.bearing + 90) % 360, 22);
+    assert.equal(centerlineMissSide(hole, leftRough), "left");
+    assert.equal(centerlineMissSide(hole, rightRough), "right");
+    assert.equal(lateralMissSide(hole.teePoint, hole.greenCenter, leftRough), "right");
+
+    const shot = (id: string, index: number, start: LatLng, end: LatLng, lie: Shot["lie"], endLie: Shot["lie"]): Shot => ({
+      id,
+      hole: 9,
+      index,
+      start,
+      end,
+      club: index === 1 ? "Dr" : "8i",
+      lie,
+      endLie,
+      distanceYards: yardsBetween(start, end),
+      startToPin: yardsBetween(start, hole.pin),
+    });
+    const score: HoleScore = {
+      number: 9,
+      par: 4,
+      pin: hole.pin,
+      putts: 2,
+      holed: true,
+      shots: [
+        shot("h9-drive", 1, hole.teePoint, leftRough, "tee", "rough"),
+        shot("h9-approach", 2, leftRough, hole.pin, "rough", "green"),
+      ],
+    };
+    assert.equal(teeMissSide(score, hole, course), "left");
+  });
+});
+
+function stubHole(routingLine: LatLng[]): HoleData {
+  const tee = routingLine[0];
+  const green = routingLine[routingLine.length - 1];
+  return {
+    number: 1,
+    par: 4,
+    handicap: 1,
+    handicapWomen: 1,
+    yardages: {},
+    routingLine,
+    tees: [],
+    teePoint: tee,
+    pin: green,
+    greenPolygon: [],
+    greenCenter: green,
+    greenFront: green,
+    greenBack: green,
+    greenDepthYards: 24,
+    fairways: [],
+    bunkers: [],
+    water: [],
+  };
+}
+
+describe("centerline endpoint misses", () => {
+  it("marks a left miss past the green as Left", () => {
+    const tee = ORIGIN;
+    const green = destination(tee, 0, 360);
+    const hole = stubHole([tee, green]);
+    const past = destination(green, 0, 22);
+    const left = destination(past, 270, 18);
+    const right = destination(past, 90, 18);
+    assert.equal(centerlineMissSide(hole, left), "left");
+    assert.equal(centerlineMissSide(hole, right), "right");
+  });
+
+  it("marks an outside-left miss of an east-then-south dogleg bend as Left", () => {
+    const tee = ORIGIN;
+    const bend = destination(tee, 90, 240);
+    const green = destination(bend, 180, 180);
+    const hole = stubHole([tee, bend, green]);
+    const pastBend = destination(bend, 90, 8);
+    const left = destination(pastBend, 0, 18);
+    const right = destination(destination(bend, 270, 8), 180, 18);
+    assert.equal(centerlineMissSide(hole, left), "left");
+    assert.equal(centerlineMissSide(hole, right), "right");
   });
 });

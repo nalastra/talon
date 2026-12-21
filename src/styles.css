@@ -1062,10 +1062,27 @@ body:has(.club-strip.open) .toast {
     max-width: calc(100% - 108px);
   }
   .drill-sheet {
-    padding-top: 112px;
+    top: 0;
+    padding-top: 0;
+    border-radius: 0;
+  }
+  .drill-head {
+    padding-top: max(8px, var(--sat-top));
+    padding-right: 100px;
   }
   .drill-body {
-    padding-top: 8px;
+    padding-top: 4px;
+    gap: 8px;
+  }
+  .drill-sheet .bench-switch {
+    padding-right: 108px;
+  }
+  .tracer-badge {
+    left: calc((100% - 108px) / 2);
+    max-width: calc(100% - 124px);
+  }
+  .setup-screen .course-card:first-child .course-sub {
+    max-width: calc(100% - 104px);
   }
 }
 
@@ -1249,12 +1266,12 @@ body:has(.club-strip.open) .toast {
 .tracer-badge {
   position: absolute;
   left: 50%;
-  top: 46%;
-  transform: translate(-50%, -50%);
+  top: calc(64px + var(--sat-top));
+  transform: translateX(-50%);
   z-index: 6;
-  min-width: 168px;
-  padding: 16px 22px 14px;
-  border-radius: 22px;
+  min-width: 148px;
+  padding: 10px 18px 8px;
+  border-radius: 18px;
   border: 2px solid rgba(245, 248, 251, 0.7);
   background: rgba(13, 19, 26, 0.92);
   color: #f5f8fb;
@@ -1271,22 +1288,46 @@ body:has(.club-strip.open) .toast {
 .tracer-badge strong {
   display: block;
   margin-top: 2px;
-  font-size: 42px;
+  font-size: 32px;
   font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.tracer-badge.eagle {
-  color: #f5b73b;
-  border-color: #f5b73b;
-  box-shadow: 0 0 0 4px rgba(245, 183, 59, 0.28), 0 0 0 8px rgba(245, 183, 59, 0.12);
+.tracer-badge.eagle,
+.tracer-badge.albatross,
+.tracer-badge.ace {
+  color: #3b2a04;
+  background: linear-gradient(180deg, #ffe08a, #f5b73b);
+  border-color: #ffe9a8;
+  box-shadow: 0 0 0 4px rgba(245, 183, 59, 0.34), 0 0 22px rgba(245, 183, 59, 0.45);
   border-radius: 999px;
 }
 .tracer-badge.birdie {
   color: #042f2e;
-  background: #2dd4bf;
-  border-color: #5eead4;
+  background: linear-gradient(180deg, #5eead4, #2dd4bf);
+  border-color: #99f6e4;
+  box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.28), 0 0 18px rgba(245, 183, 59, 0.28);
   border-radius: 999px;
+}
+.tracer-badge .spark {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: #fff7d6;
+  box-shadow: 0 0 8px #f5b73b;
+  animation: tracer-spark 900ms ease-out both;
+}
+.tracer-badge .spark.s1 { left: 8%; top: -8px; animation-delay: 40ms; }
+.tracer-badge .spark.s2 { left: 28%; top: -14px; animation-delay: 90ms; }
+.tracer-badge .spark.s3 { right: 18%; top: -10px; animation-delay: 140ms; }
+.tracer-badge .spark.s4 { right: 6%; top: 18%; animation-delay: 70ms; }
+.tracer-badge .spark.s5 { left: 4%; bottom: 10%; animation-delay: 160ms; }
+.tracer-badge .spark.s6 { right: 10%; bottom: -8px; animation-delay: 120ms; }
+@keyframes tracer-spark {
+  from { opacity: 0; transform: scale(0.2) translateY(6px); }
+  40% { opacity: 1; transform: scale(1.15) translateY(0); }
+  to { opacity: 0; transform: scale(0.4) translateY(-10px); }
 }
 .tracer-badge.par {
   color: #f5f8fb;
@@ -1309,8 +1350,8 @@ body:has(.club-strip.open) .toast {
 }
 .tracer-badge[hidden] { display: none; }
 @keyframes tracer-score-in {
-  from { opacity: 0; transform: translate(-50%, -46%) scale(0.86); }
-  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  from { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.92); }
+  to { opacity: 1; transform: translateX(-50%) scale(1); }
 }
 .tracer-screen.hole-enter canvas {
   animation: tracer-hole-in 320ms ease;
@@ -3243,7 +3284,7 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   left: 0;
   right: 0;
   bottom: 0;
-  top: 54px;
+  top: 0;
   z-index: 21;
   display: flex;
   flex-direction: column;
@@ -3290,7 +3331,8 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   flex-direction: column;
   gap: 10px;
 }
-.drill-card { border-radius: 18px; padding: 12px; }
+.drill-card { border-radius: 16px; padding: 10px; }
+.fwy-plot, .gir-plot { max-height: 280px; }
 .drill-kicker { color: #8FA3B8; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; }
 .drill-hero {
   display: grid;
@@ -3756,16 +3798,45 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .fwy-split .right { color: #FB7185; }
 .fwy-plot, .gir-plot { width: 100%; height: auto; display: block; }
 .green-compass .gir-plot { width: 100%; }
-.view-pill {
-  align-self: flex-start;
-  min-height: 36px;
-  padding: 0 10px;
+.shot-adjust-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(10px + var(--sat-bottom));
+  z-index: 9;
+  display: grid;
+  grid-template-columns: 1.3fr 0.8fr 0.8fr;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 16px;
+  border: 1px solid var(--hairline);
+  background: #151e28;
+  pointer-events: auto;
+}
+.shot-adjust-bar button {
+  min-height: 44px;
   border-radius: 12px;
   border: 1px solid var(--hairline);
-  background: var(--map-card);
-  color: #d8e2ec;
+  background: #1c2735;
   font-weight: 800;
-  pointer-events: none;
+}
+.shot-adjust-bar .shot-adjust-done {
+  border: 0;
+  background: #2dd4bf;
+  color: #06201c;
+}
+.shot-adjust-bar .danger-text { color: #fb7185; }
+.shot-club-sheet {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(68px + var(--sat-bottom));
+  z-index: 10;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--hairline);
+  background: #151e28;
+  pointer-events: auto;
 }
 .hole-shell.view-only .dock .shot-cta,
 .hole-shell.view-only .putt-step,
