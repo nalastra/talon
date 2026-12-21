@@ -57,6 +57,8 @@ export interface HoleMapOptions {
   onShotMoved?: (shotId: string, at: LatLng) => void;
   onApproachTarget?: (point: LatLng) => void;
   onPlaceShot?: (point: LatLng) => void;
+  onPlacePutt?: (point: LatLng) => void;
+  onPuttTap?: (index: number) => void;
   onImagery?: () => void;
 }
 
@@ -68,6 +70,7 @@ interface TileRec {
   drawX: number;
   drawY: number;
   readyAt: number;
+  objectUrl?: string;
 }
 
 export class HoleMap {
@@ -111,6 +114,8 @@ export class HoleMap {
   private onShotTap?: (shotId: string) => void;
   private onShotMoved?: (shotId: string, end: LatLng) => void;
   private onPlaceShot?: (point: LatLng) => void;
+  private onPlacePutt?: (point: LatLng) => void;
+  private onPuttTap?: (index: number) => void;
   private placeMode = false;
   private placeFocus = false;
   private shotAdjust = false;
@@ -150,6 +155,13 @@ export class HoleMap {
   private sightlineDown = { x: 0, y: 0 };
   private dragOffset = { x: 0, y: 0 };
   private touchDriven = false;
+  private liveGps = false;
+  private gpsAccuracyM = 0;
+  private showApproach = true;
+  private puttPlace = false;
+  private editShots = false;
+  private frameMode: "overview" | "approach" = "overview";
+  private fitted = false;
 
   constructor(opts: HoleMapOptions) {
     this.canvas = opts.canvas;
@@ -162,6 +174,8 @@ export class HoleMap {
     this.onShotMoved = opts.onShotMoved;
     this.onApproachTarget = opts.onApproachTarget;
     this.onPlaceShot = opts.onPlaceShot;
+    this.onPlacePutt = opts.onPlacePutt;
+    this.onPuttTap = opts.onPuttTap;
     this.onImagery = opts.onImagery;
     this.bind();
     this.resize();
@@ -176,6 +190,8 @@ export class HoleMap {
     window.clearTimeout(this.settleTimer);
     this.sizeObserver?.disconnect();
     this.sizeObserver = null;
+    for (const rec of this.tiles.values()) this.revokeTile(rec);
+    this.tiles.clear();
     window.removeEventListener("resize", this.onResume);
     window.removeEventListener("orientationchange", this.onResume);
     window.removeEventListener("pageshow", this.onResume);
@@ -214,6 +230,12 @@ export class HoleMap {
     placeMode?: boolean;
     placeFocus?: boolean;
     placeHold?: boolean;
+    liveGps?: boolean;
+    gpsAccuracyM?: number;
+    showApproach?: boolean;
+    puttPlace?: boolean;
+    editShots?: boolean;
+    frameMode?: "overview" | "approach";
   }): void {
     const holeChanged = this.hole?.number !== args.hole.number || this.course?.id !== args.course.id;
     const nextTop = args.frameTop ?? 0;
@@ -248,12 +270,25 @@ export class HoleMap {
     if (args.placeMode !== undefined) this.placeMode = args.placeMode;
     if (args.placeFocus !== undefined) this.placeFocus = args.placeFocus;
     if (args.placeHold !== undefined) this.placeHold = args.placeHold;
+    if (args.liveGps !== undefined) this.liveGps = args.liveGps;
+    if (args.gpsAccuracyM !== undefined) this.gpsAccuracyM = args.gpsAccuracyM;
+    if (args.showApproach !== undefined) this.showApproach = args.showApproach;
+    if (args.puttPlace !== undefined) this.puttPlace = args.puttPlace;
+    if (args.editShots !== undefined) this.editShots = args.editShots;
+    const modeChanged = args.frameMode !== undefined && args.frameMode !== this.frameMode;
+    if (args.frameMode !== undefined) this.frameMode = args.frameMode;
     if (!this.placeHold) this.clearPlaceHoldTimer();
-    this.rotation = this.holeRotation(args.hole);
-    if (args.editPoint && this.view === "edit") this.center = { ...args.editPoint };
     const tracerZoom = this.tracer?.greenZoom ?? 0;
+    const shouldFit = !this.placeFocus && !this.shotAdjust && tracerZoom <= 0 && (args.fit || holeChanged || frameChanged || modeChanged || !this.fitted);
+    if (shouldFit) {
+      this.rotation = this.holeRotation(args.hole);
+      if (this.frameMode === "approach" && this.player && this.pin && this.view === "hole") {
+        this.rotation = (-bearing(this.player, this.pin) * Math.PI) / 180;
+      }
+    }
+    if (args.editPoint && this.view === "edit") this.center = { ...args.editPoint };
     // A mid-zoom refit snaps the hole camera and then the green tween, which reads as a jump.
-    if (!this.placeFocus && !this.shotAdjust && tracerZoom <= 0 && (args.fit || holeChanged || frameChanged || this.scale === 1)) this.fitView();
+    if (shouldFit) this.fitView();
     if (this.tracer) {
       if (tracerZoom <= 0 || holeChanged) this.rememberTracerHoleCam();
       this.syncTracerCamera(this.tracer);
@@ -520,11 +555,14 @@ export class HoleMap {
     if (!this.hole) return;
     if (this.fitBounds?.length) {
       this.fitShotBounds(this.fitBounds);
+      this.fitted = true;
       return;
     }
     if (this.view === "green") this.fitGreen();
     else if (this.view === "edit") this.fitEdit();
+    else if (this.frameMode === "approach") this.fitApproach();
     else this.fitHole();
+    this.fitted = true;
   }
 
   private fitShotBounds(pts: LatLng[]): void {
@@ -554,7 +592,51 @@ export class HoleMap {
       lat: (tee.lat + this.hole.greenCenter.lat) / 2,
       lng: (tee.lng + this.hole.greenCenter.lng) / 2,
     };
-    this.fitPoints(pts, 0.08);
+    this.fitPoints(pts, 0.1);
+    this.anchorFrame(tee, this.pin ?? this.hole.greenCenter, 0.84, 0.14);
+  }
+
+  private fitApproach(): void {
+    if (!this.hole || !this.player || !this.pin) {
+      this.fitHole();
+      return;
+    }
+    const pts = [this.player, this.pin, this.hole.greenCenter, this.hole.greenFront, this.hole.greenBack, ...this.hole.greenPolygon];
+    this.center = {
+      lat: (this.player.lat + this.pin.lat) / 2,
+      lng: (this.player.lng + this.pin.lng) / 2,
+    };
+    this.fitPoints(pts, 0.12);
+    this.anchorFrame(this.player, this.pin, 0.82, 0.16);
+  }
+
+  private anchorFrame(near: LatLng, far: LatLng, nearFrac: number, farFrac: number): void {
+    if (this.height < 40 || this.width < 40) return;
+    const top = this.frameTop + 16;
+    const bottom = this.height - this.frameBottom - 16;
+    const usable = Math.max(80, bottom - top);
+    const nearTarget = top + usable * nearFrac;
+    const farTarget = top + usable * farFrac;
+    const want = Math.max(40, nearTarget - farTarget);
+    const rot = this.rotation;
+    const spun = (p: LatLng) => {
+      const m = merc(p);
+      return {
+        x: m.x * Math.cos(rot) - m.y * Math.sin(rot),
+        y: m.x * Math.sin(rot) + m.y * Math.cos(rot),
+      };
+    };
+    const nearRot = spun(near);
+    const farRot = spun(far);
+    const span = nearRot.y - farRot.y;
+    if (span > 1) this.scale = this.clampScale(want / span);
+    const centerY = nearRot.y - (nearTarget - this.height / 2 - this.viewShiftY) / this.scale;
+    const centerX = (nearRot.x + farRot.x) / 2;
+    const inv = -rot;
+    this.center = unmerc(
+      centerX * Math.cos(inv) - centerY * Math.sin(inv),
+      centerX * Math.sin(inv) + centerY * Math.cos(inv),
+    );
   }
 
   private fitGreen(): void {
@@ -924,7 +1006,7 @@ export class HoleMap {
         this.dragOffset = { x: dot.x - pt.x, y: dot.y - pt.y };
         return;
       }
-      if (this.approachTarget && this.hit(pt, this.approachTarget, 28)) {
+      if (this.showApproach && this.approachTarget && this.hit(pt, this.approachTarget, 28)) {
         this.dragging = "target";
         this.targetDragOrigin = { ...this.approachTarget };
         this.dragOffset = { x: 0, y: 0 };
@@ -942,7 +1024,7 @@ export class HoleMap {
       return;
     }
     const shot = this.hitShot(pt);
-    if (shot && this.moveShotId === shot.id) {
+    if (shot && (this.moveShotId === shot.id || this.editShots)) {
       this.dragShotId = shot.id;
       this.dragging = "shot";
       return;
@@ -1138,7 +1220,8 @@ export class HoleMap {
     } else if (this.dragging === "target" && this.view === "green" && this.approachTarget) {
       this.onApproachTarget?.(this.approachTarget);
     } else if (this.dragging === "putt") {
-      this.onChange?.();
+      if (tap && this.onPuttTap && this.dragPutt >= 0) this.onPuttTap(this.dragPutt);
+      else this.onChange?.();
     } else if (this.shotAdjust && this.moved && this.hole) {
       this.applyAdjustShot();
       const shot = this.holeShots.find((s) => s.id === this.selectedShotId);
@@ -1146,7 +1229,9 @@ export class HoleMap {
     } else if (tap && this.hole && this.pin) {
       const world = this.fromScreen(pt.x, pt.y);
       if (this.view === "green") {
-        if (this.dragging !== "pin") {
+        if (this.puttPlace && this.dragging !== "pin") {
+          this.onPlacePutt?.(world);
+        } else if (this.showApproach && this.dragging !== "pin") {
           this.approachTarget = world;
           this.onApproachTarget?.(world);
         }
@@ -1608,19 +1693,29 @@ export class HoleMap {
     return blob;
   }
 
+  private revokeTile(rec: TileRec): void {
+    if (!rec.objectUrl) return;
+    URL.revokeObjectURL(rec.objectUrl);
+    rec.objectUrl = undefined;
+  }
+
   private decodeTile(blob: Blob, rec: TileRec, status: TileRec["status"]): void {
     const img = new Image();
+    this.revokeTile(rec);
     const src = URL.createObjectURL(blob);
+    rec.objectUrl = src;
     img.onload = () => {
       rec.img = img;
       rec.status = status;
       rec.readyAt = performance.now();
+      this.revokeTile(rec);
       this.sharpenPending = true;
       this.requestDraw();
       this.onImagery?.();
     };
     img.onerror = () => {
       rec.status = "error";
+      this.revokeTile(rec);
       this.requestDraw();
     };
     img.src = src;
@@ -1765,7 +1860,7 @@ export class HoleMap {
     this.strokePoly(this.hole.greenPolygon, "rgba(52,211,153,0.9)", 1.7);
     this.drawApronOutline();
     for (const bunker of this.hole.bunkers) this.strokePoly(bunker.polygon, "rgba(232, 214, 170, 0.72)", 1.25);
-    if (this.approachTarget) {
+    if (this.showApproach && this.approachTarget) {
       const nearGreen = this.player && yardsBetween(this.player, this.hole.greenCenter) <= 170;
       const approachFrom = nearGreen && this.player ? this.player : fairwayApproachPoint(this.hole);
       this.drawPlayerAim(approachFrom, this.approachTarget);
@@ -1782,9 +1877,11 @@ export class HoleMap {
     this.canvas.dataset.greenBack = `${Math.round(back.x)},${Math.round(back.y)}`;
     this.canvas.dataset.approachFrom = `${Math.round(approach.x)},${Math.round(approach.y)}`;
     this.canvas.dataset.approachBearing = fairwayApproachBearing(this.hole).toFixed(1);
-    if (this.player) {
+    if (this.liveGps && this.player) {
       const ball = this.toScreen(this.player);
       this.canvas.dataset.player = `${Math.round(ball.x)},${Math.round(ball.y)}`;
+    } else {
+      delete this.canvas.dataset.player;
     }
     this.canvas.dataset.sightline = this.sightlineHold ? "1" : "0";
     const marks = this.puttMarks;
@@ -1804,6 +1901,7 @@ export class HoleMap {
     }
     this.canvas.dataset.putts = puttPts.join(";");
     this.canvas.dataset.puttPills = pillPts.join(";");
+    if (this.liveGps && this.player) this.drawPlayer(this.player);
     this.drawPin(this.pin, true);
   }
 
@@ -2028,6 +2126,18 @@ export class HoleMap {
     const s = this.toScreen(player);
     this.canvas.dataset.player = `${Math.round(s.x)},${Math.round(s.y)}`;
     const ctx = this.ctx;
+    if (this.liveGps && this.gpsAccuracyM > 0) {
+      const edge = this.toScreen({ lat: player.lat + this.gpsAccuracyM / 111320, lng: player.lng });
+      const radius = Math.max(12, Math.hypot(edge.x - s.x, edge.y - s.y));
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(45, 212, 191, 0.16)";
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.7)";
+      ctx.stroke();
+      this.canvas.dataset.accuracy = String(Math.round(radius));
+    }
     ctx.beginPath();
     ctx.arc(s.x, s.y + 1, 11, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(0,0,0,0.35)";

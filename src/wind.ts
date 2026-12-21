@@ -1,12 +1,15 @@
 import type { WindReading } from "./types";
 
 const KEY = "rangefinder.wind";
+const WIND_TTL_MS = 2 * 60 * 60 * 1000;
 
 export function loadCachedWind(): WindReading | null {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as WindReading;
+    const reading = JSON.parse(raw) as WindReading;
+    if (!reading?.fetchedAt || Date.now() - reading.fetchedAt > WIND_TTL_MS) return null;
+    return reading;
   } catch {
     return null;
   }
@@ -34,7 +37,11 @@ export async function fetchWind(lat: number, lng: number): Promise<WindReading |
       directionFromDeg: dir,
       fetchedAt: Date.now(),
     };
-    localStorage.setItem(KEY, JSON.stringify(reading));
+    try {
+      localStorage.setItem(KEY, JSON.stringify(reading));
+    } catch {
+      // Keep the in-memory reading if storage is unavailable.
+    }
     return reading;
   } catch {
     return cached;

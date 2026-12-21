@@ -51,8 +51,16 @@ export function loadSettings(): Settings {
   }
 }
 
+function writeLocal(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Quota or private-mode failures should not break the round.
+  }
+}
+
 export function saveSettings(s: Settings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  writeLocal(SETTINGS_KEY, JSON.stringify(s));
 }
 
 export function loadRounds(): Round[] {
@@ -66,7 +74,7 @@ export function loadRounds(): Round[] {
 }
 
 export function saveRounds(rounds: Round[]): void {
-  localStorage.setItem(ROUNDS_KEY, JSON.stringify(rounds));
+  writeLocal(ROUNDS_KEY, JSON.stringify(rounds));
 }
 
 export function loadActiveRound(): Round | null {
@@ -79,8 +87,13 @@ export function loadActiveRound(): Round | null {
 }
 
 export function saveActiveRound(round: Round | null): void {
-  if (!round) localStorage.removeItem(ACTIVE_KEY);
-  else localStorage.setItem(ACTIVE_KEY, JSON.stringify(round));
+  if (!round) {
+    try {
+      localStorage.removeItem(ACTIVE_KEY);
+    } catch {
+      // Ignore storage failures when clearing the active round.
+    }
+  } else writeLocal(ACTIVE_KEY, JSON.stringify(round));
 }
 
 export function loadPrefs(): Prefs {
@@ -90,7 +103,7 @@ export function loadPrefs(): Prefs {
       return {
         courseId: "reserve-spanos-park",
         teeId: "blue",
-        mode: "demo",
+        mode: "live",
         screen: "setup",
         playbackRoundId: null,
         playbackHole: 18,
@@ -101,7 +114,7 @@ export function loadPrefs(): Prefs {
     return {
       courseId: "reserve-spanos-park",
       teeId: "blue",
-      mode: "demo",
+      mode: "live",
       screen: "setup",
       playbackRoundId: null,
       playbackHole: 18,
@@ -110,5 +123,5 @@ export function loadPrefs(): Prefs {
 }
 
 export function savePrefs(p: Prefs): void {
-  localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  writeLocal(PREFS_KEY, JSON.stringify(p));
 }

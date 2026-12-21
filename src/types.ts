@@ -140,6 +140,7 @@ export interface Round {
   mode: RoundMode;
   startedAt: number;
   finishedAt?: number;
+  status?: "active" | "completed";
   currentHole: number;
   holes: HoleScore[];
   sample?: boolean;

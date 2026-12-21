@@ -73,6 +73,43 @@ export function toLocalYards(origin: LatLng, p: LatLng): { e: number; n: number 
   return { e, n };
 }
 
+/** Local east/north meters relative to origin. */
+export function toLocalMeters(origin: LatLng, p: LatLng): { e: number; n: number } {
+  const n = (p.lat - origin.lat) * 111320;
+  const e = (p.lng - origin.lng) * 111320 * Math.cos(toRad(origin.lat));
+  return { e, n };
+}
+
+/**
+ * Golfer's-left cross product in East-North meters.
+ * F = (Fx, Fy) points from origin toward the target.
+ * cross = Fx * Py - Fy * Px. Positive is LEFT, negative is RIGHT.
+ */
+export function lateralCrossMeters(origin: LatLng, target: LatLng, at: LatLng): number {
+  const forward = toLocalMeters(origin, target);
+  const point = toLocalMeters(origin, at);
+  return forward.e * point.n - forward.n * point.e;
+}
+
+export function lateralMissSide(origin: LatLng, target: LatLng, at: LatLng): "left" | "right" {
+  return lateralCrossMeters(origin, target, at) > 0 ? "left" : "right";
+}
+
+export type GreenMissDir = "long" | "short" | "left" | "right";
+
+/** Miss relative to the approach line from origin to the pin, golfer facing the pin. */
+export function classifyGreenMiss(origin: LatLng, pin: LatLng, landing: LatLng): GreenMissDir {
+  const axis = toLocalMeters(origin, pin);
+  const len = Math.hypot(axis.e, axis.n) || 1;
+  const fx = axis.e / len;
+  const fy = axis.n / len;
+  const rel = toLocalMeters(pin, landing);
+  const fwd = rel.e * fx + rel.n * fy;
+  const cross = fx * rel.n - fy * rel.e;
+  if (Math.abs(fwd) >= Math.abs(cross)) return fwd >= 0 ? "long" : "short";
+  return cross > 0 ? "left" : "right";
+}
+
 export function pointInPolygon(p: LatLng, poly: LatLng[]): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {

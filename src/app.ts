@@ -18,8 +18,9 @@ import {
   nearestPointOnPolygon,
   playsLikeYards,
   pointInPolygon,
+  classifyGreenMiss,
+  lateralMissSide,
   suggestClub,
-  toLocalYards,
   unitSuffix,
   windRelativeLabel,
   yardsBetween,
@@ -102,6 +103,11 @@ let confirmDialog: {
 let greenNeedsFit = true;
 let toastTimer = 0;
 let clubPicker = false;
+let userPickedClub: string | null = null;
+let roundEdit = false;
+let gpsStale = false;
+let gpsStaleTimer = 0;
+let greenGpsNote = "";
 let selectedShotId: string | null = null;
 let moveShotId: string | null = null;
 let shotAdjustSnap = false;
@@ -190,15 +196,40 @@ function toast(msg: string): void {
   toastTimer = window.setTimeout(() => el.remove(), 2000);
 }
 
+function holeLocked(h: HoleScore, round: Round): boolean {
+  return Boolean(round.finishedAt) || h.holed;
+}
+
 function scoreToPar(round: Round, through = 18): number {
   let diff = 0;
   for (const h of round.holes) {
     if (h.number > through) break;
-    if (!h.holed && h.shots.length === 0 && h.putts === 0) continue;
+    if (!holeLocked(h, round)) continue;
     const strokes = holeStrokes(h);
     if (strokes > 0) diff += strokes - h.par;
   }
   return diff;
+}
+
+function liveGpsActive(): boolean {
+  return Boolean(active && active.mode === "live" && !active.finishedAt && !roundEdit);
+}
+
+function clearClubOverride(): void {
+  userPickedClub = null;
+}
+
+function suggestedClubNow(): string {
+  if (!active) return "7i";
+  const lie = player ? detectLie(player, holeData(), course()) : "tee";
+  const remain = player ? yardsBetween(player, currentPin()) : 150;
+  const first = swingsOf(active.holes[active.currentHole - 1]).length === 0;
+  const holeScore = active.holes[active.currentHole - 1];
+  return (first || lie === "tee") && holeScore ? suggestedTeeClub(holeScore) : suggestClub(remain, settings.clubs, lie);
+}
+
+function clubToLog(): string {
+  return userPickedClub ?? suggestedClubNow();
 }
 
 function formatRel(n: number): string {
@@ -262,12 +293,6 @@ function holeShotTotal(h: HoleScore): number {
   return swingsOf(h).reduce((sum, shot) => sum + 1 + (shot.penalty ?? 0), 0);
 }
 
-function onGreenFringe(point: LatLng, buffer = 5): boolean {
-  const hole = holeData();
-  if (pointInPolygon(point, hole.greenPolygon)) return true;
-  return yardsBetween(point, nearestPointOnPolygon(point, hole.greenPolygon)) <= buffer;
-}
-
 function puttCountLabel(count: number): string {
   return `${count} ${count === 1 ? "PUTT" : "PUTTS"}`;
 }
@@ -300,7 +325,11 @@ function defaultPuttSpot(existing: LatLng[]): LatLng {
 }
 
 function nextPuttSpot(existing: LatLng[]): LatLng {
-  if (screen === "green") {
+  if (liveGpsActive() && gps && liveFixUsable()) {
+    if (screen === "green") return { lat: gps.lat, lng: gps.lng };
+    if (yardsOffGreen(gps) <= 15) return clampPuttToGreen(gps);
+  }
+  if (screen === "green" && !roundEdit) {
     const aimed = map?.getApproachTarget() ?? approachTarget;
     if (aimed && yardsOffGreen(aimed) <= 15) return { ...aimed };
   }
@@ -429,7 +458,7 @@ export async function boot(): Promise<void> {
     screen = prefs.screen === "green" ? "green" : "hole";
     restoreRoundPlayer();
     if (screen === "green") prepareGreenView();
-    if (active.mode === "live") startGps();
+    if (liveGpsActive()) startGps();
   } else {
     screen = "setup";
   }
@@ -463,14 +492,14 @@ export async function boot(): Promise<void> {
   window.addEventListener("orientationchange", resumeMap);
   window.addEventListener("pageshow", () => {
     resumeMap();
-    if (active?.mode === "live" && (screen === "hole" || screen === "green")) startGps();
-  });
-  window.addEventListener("focus", resumeMap);
-  window.visualViewport?.addEventListener("resize", resumeMap);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      resumeMap();
-      if (active?.mode === "live" && (screen === "hole" || screen === "green")) startGps();
+      if (liveGpsActive() && (screen === "hole" || screen === "green")) startGps();
+    });
+    window.addEventListener("focus", resumeMap);
+    window.visualViewport?.addEventListener("resize", resumeMap);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        resumeMap();
+        if (liveGpsActive() && (screen === "hole" || screen === "green")) startGps();
     } else {
       map?.resetInteraction();
     }
@@ -671,7 +700,7 @@ function resumeRound(): void {
   screen = prefs.screen === "green" ? "green" : "hole";
   restoreRoundPlayer();
   if (screen === "green") prepareGreenView();
-  if (active.mode === "live") startGps();
+  if (liveGpsActive()) startGps();
   else stopGps();
   render();
 }
@@ -694,6 +723,18 @@ function liveFixUsable(): boolean {
   return !!gps && !gpsError && Date.now() - lastFixAt <= 15000 && gps.accuracy <= 40;
 }
 
+function armGpsStaleTimer(): void {
+  window.clearInterval(gpsStaleTimer);
+  gpsStaleTimer = window.setInterval(() => {
+    if (!liveGpsActive() || !lastFixAt) return;
+    const stale = Date.now() - lastFixAt > 5000;
+    if (stale === gpsStale) return;
+    gpsStale = stale;
+    if (screen === "hole") updateHoleHud();
+    else if (screen === "green") refreshGreenGpsNote();
+  }, 1000);
+}
+
 function startRound(): void {
   const c = getCourse(courses, prefs.courseId);
   const t = getTee(c, prefs.teeId);
@@ -703,6 +744,7 @@ function startRound(): void {
     teeId: t.id,
     mode: prefs.mode,
     startedAt: Date.now(),
+    status: "active",
     currentHole: 1,
     holes: c.holes.map((h) => ({
       number: h.number,
@@ -719,6 +761,8 @@ function startRound(): void {
   moveShotId = null;
   shotEditorOpen = false;
   clubPicker = false;
+  clearClubOverride();
+  roundEdit = false;
   placeShot = false;
   placeFocus = false;
   player = prefs.mode === "live" ? null : { ...selectedTeePoint(c.holes[0], c.teeSets, t.id) };
@@ -736,6 +780,8 @@ function startGps(): void {
   }
   stopGps();
   gpsError = "";
+  gpsStale = false;
+  armGpsStaleTimer();
   gpsWatch = navigator.geolocation.watchPosition(
     (pos) => {
       gps = {
@@ -746,16 +792,21 @@ function startGps(): void {
       };
       lastFixAt = gps.at;
       gpsError = "";
-      if (active?.mode === "live" && (screen === "hole" || screen === "green")) {
+      gpsStale = false;
+      if (liveGpsActive() && (screen === "hole" || screen === "green")) {
         player = { lat: gps.lat, lng: gps.lng };
-        if (screen === "green") syncGreen();
-        else {
+        if (screen === "green") {
+          syncGreen();
+          refreshGreenGpsNote();
+        } else {
           syncMap();
           updateHoleHud();
           refreshDock();
         }
       } else if (screen === "hole") {
         updateHoleHud();
+      } else if (screen === "green") {
+        refreshGreenGpsNote();
       }
     },
     (err) => {
@@ -763,7 +814,9 @@ function startGps(): void {
         err.code === err.PERMISSION_DENIED
           ? "Location permission denied"
           : "Waiting for GPS fix";
+      gpsStale = true;
       if (screen === "hole") updateHoleHud();
+      else if (screen === "green") refreshGreenGpsNote();
     },
     { enableHighAccuracy: true, maximumAge: 1000, timeout: 12000 },
   );
@@ -772,6 +825,8 @@ function startGps(): void {
 function stopGps(): void {
   if (gpsWatch != null) navigator.geolocation.clearWatch(gpsWatch);
   gpsWatch = null;
+  window.clearInterval(gpsStaleTimer);
+  gpsStaleTimer = 0;
 }
 
 function renderSettings(): void {
@@ -894,7 +949,7 @@ function renderSettings(): void {
 
 function renderRounds(): void {
   app().innerHTML = `
-    <main class="screen scroll">
+    <main class="screen scroll rounds-screen">
       <header class="topbar">
         <button class="icon-btn" data-act="back" aria-label="Back">‹</button>
         <h1 style="margin:0;font-size:20px">Rounds</h1>
@@ -909,7 +964,10 @@ function renderRounds(): void {
               <strong>${esc(r.label ?? c.displayName)}</strong>
               <p class="note">${esc(c.displayName)} · ${esc(getTee(c, r.teeId).name)} · ${r.finishedAt ? `${total} (${formatRel(scoreToPar(r))})` : "In progress"}</p>
             </button>
-            <button class="round-delete" data-delete-round="${esc(r.id)}" aria-label="Delete round">✕</button>
+            <div class="round-actions">
+              ${r.finishedAt ? `<button class="round-edit" data-edit-round="${esc(r.id)}">Edit</button>` : ""}
+              <button class="round-delete" data-delete-round="${esc(r.id)}" aria-label="Delete round">✕</button>
+            </div>
           </div>`;
         })
         .join("")}
@@ -936,6 +994,13 @@ function renderRounds(): void {
       playbackHole = 18;
       screen = "playback";
       render();
+    });
+  });
+  app().querySelectorAll<HTMLElement>("[data-edit-round]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const r = rounds.find((x) => x.id === el.dataset.editRound);
+      if (r?.finishedAt) openRoundEdit(r);
     });
   });
   app().querySelectorAll<HTMLElement>("[data-delete-round]").forEach((el) => {
@@ -1042,8 +1107,8 @@ function renderScorecard(): void {
           </tbody>
         </table>
       </div>
-      <p class="score-legend"><span class="badge eagle">◎</span> Eagle <span class="badge birdie">3</span> Birdie <span class="badge bogey">5</span> Bogey <span class="badge dbl">6</span> Double+ · Tap a hole to edit shots</p>
-      ${active.finishedAt ? "" : `<button class="cta finish-cta" data-act="finish"><span>Finish Round</span><span>→</span></button>`}
+      <p class="score-legend"><span class="badge eagle">◎</span> Eagle <span class="badge birdie">3</span> Birdie <span class="badge bogey">5</span> Bogey <span class="badge dbl">6</span> Double+ · ${roundEdit || active.finishedAt ? "Tap a hole to edit shots" : "Tap a hole to open it"}</p>
+      ${active.finishedAt || roundEdit ? `<button class="cta" data-act="done-edit"><span>Done Editing</span><span>→</span></button>` : `<button class="cta finish-cta" data-act="finish"><span>Finish Round</span><span>→</span></button>`}
     </main>`;
   app().querySelector("[data-act=back]")?.addEventListener("click", () => {
     if (active?.finishedAt) {
@@ -1056,6 +1121,7 @@ function renderScorecard(): void {
     render();
   });
   app().querySelector("[data-act=finish]")?.addEventListener("click", () => askFinishRound());
+  app().querySelector("[data-act=done-edit]")?.addEventListener("click", () => exitRoundEdit());
   app().querySelectorAll<HTMLElement>("[data-tab]").forEach((el) => {
     el.addEventListener("click", () => {
       scoreTab = el.dataset.tab as typeof scoreTab;
@@ -1066,7 +1132,11 @@ function renderScorecard(): void {
     el.addEventListener("click", () => {
       if (!active) return;
       shotsHole = Number(el.dataset.holeRow);
-      openHoleEdit(shotsHole, "scorecard");
+      if (roundEdit || active.finishedAt) openHoleEdit(shotsHole, "scorecard");
+      else {
+        screen = "hole";
+        jumpHole(shotsHole);
+      }
     });
   });
 }
@@ -1090,7 +1160,7 @@ function summaryRow(label: string, round: Round, from: number, to: number, c: Co
   const holes = round.holes.filter((h) => h.number >= from && h.number <= to);
   const par = holes.reduce((a, h) => a + h.par, 0);
   const yds = holes.reduce((a, h) => a + holeYardage(c.holes[h.number - 1], round.teeId), 0);
-  const played = holes.filter((h) => holeStrokes(h) > 0);
+  const played = holes.filter((h) => (round.finishedAt ? holeStrokes(h) > 0 : h.holed && holeStrokes(h) > 0));
   const scr = played.reduce((a, h) => a + holeStrokes(h), 0);
   const drives = holes.map(driveYards).filter((n): n is number => n != null);
   const avg = drives.length ? Math.round(drives.reduce((a, n) => a + n, 0) / drives.length) : 0;
@@ -1149,10 +1219,8 @@ function fwyCell(h: HoleScore, hole: CourseData["holes"][number]): string {
   if (!landing && !(first && first.distanceYards >= 4)) return "–";
   if (fwyHit(h, hole)) return `<span class="mark hit">✓</span>`;
   const at = landing?.start ?? first!.end;
-  const loc = toLocalYards(hole.teePoint, at);
-  const br = (bearingDeg(hole.teePoint, hole.greenCenter) * Math.PI) / 180;
-  const cross = loc.e * Math.cos(br) - loc.n * Math.sin(br);
-  return `<span class="mark miss">${cross < 0 ? "←" : "→"}</span>`;
+  const side = lateralMissSide(hole.teePoint, hole.greenCenter, at);
+  return `<span class="mark miss">${side === "left" ? "←" : "→"}</span>`;
 }
 
 function girHit(h: HoleScore, hole: CourseData["holes"][number]): boolean {
@@ -1180,20 +1248,10 @@ function girCell(h: HoleScore, hole: CourseData["holes"][number]): string {
   if (!approach) return "–";
   const from = approach.start;
   const at = approach.distanceYards >= 1 ? approach.end : approach.start;
-  const approachBrg = bearingDeg(from, hole.pin);
-  const toEnd = bearingDeg(hole.pin, at);
-  const delta = ((toEnd - approachBrg + 540) % 360) - 180;
-  const along = yardsBetween(from, at) - yardsBetween(from, hole.pin);
-  const long = along > 8;
-  const short = along < -8;
-  const side = Math.abs(delta) > 12;
-  if (long && short) return `<span class="mark miss stack">Long<br>Short</span>`;
-  if ((long || short) && side) {
-    return `<span class="mark miss stack">${delta < 0 ? "←" : "→"}<br>${long ? "Long" : "Short"}</span>`;
-  }
-  if (long) return `<span class="mark miss">Long</span>`;
-  if (short) return `<span class="mark miss">Short</span>`;
-  return `<span class="mark miss">${delta < 0 ? "←" : "→"}</span>`;
+  const dir = classifyGreenMiss(from, h.pin, at);
+  if (dir === "long") return `<span class="mark miss">Long</span>`;
+  if (dir === "short") return `<span class="mark miss">Short</span>`;
+  return `<span class="mark miss">${dir === "left" ? "←" : "→"}</span>`;
 }
 
 function roundStats(round: Round): {
@@ -1208,7 +1266,7 @@ function roundStats(round: Round): {
   putts: number;
   avgDrive: string;
 } {
-  const played = round.holes.filter((h) => holeStrokes(h) > 0);
+  const played = round.holes.filter((h) => (round.finishedAt ? holeStrokes(h) > 0 : h.holed && holeStrokes(h) > 0));
   const score = played.reduce((a, h) => a + holeStrokes(h), 0);
   const toPar = played.reduce((a, h) => a + holeStrokes(h) - h.par, 0);
   const firH = played.filter((h) => h.par >= 4);
@@ -1292,6 +1350,7 @@ function mountConfirm(): void {
 function finishRound(): void {
   if (!active) return;
   active.finishedAt = Date.now();
+  active.status = "completed";
   active.holes.forEach((h) => {
     if (holeStrokes(h) > 0) h.holed = true;
   });
@@ -1301,9 +1360,58 @@ function finishRound(): void {
   playbackRound = active;
   playbackHole = 18;
   active = null;
+  roundEdit = false;
+  holeEdit = false;
+  stopGps();
+  saveActiveRound(null);
+  prefs.screen = "playback";
+  screen = "playback";
+  render();
+}
+
+function openRoundEdit(round: Round): void {
+  stopGps();
+  active = round;
+  roundEdit = true;
+  holeEdit = true;
+  playbackRound = round;
+  active.currentHole = active.holes.find((h) => holeStrokes(h) > 0)?.number ?? 1;
+  shotsHole = active.currentHole;
+  editReturn = "playback";
+  selectedShotId = null;
+  shotEditorOpen = false;
+  moveShotId = null;
+  clubPicker = false;
+  clearClubOverride();
+  placeShot = false;
+  placeFocus = false;
+  target = null;
+  pinOverride = null;
+  const last = swingsOf(active.holes[active.currentHole - 1]).at(-1);
+  player = last ? { ...last.start } : { ...teeSpot() };
+  screen = "hole";
+  render();
+}
+
+function exitRoundEdit(): void {
+  if (!active) return;
+  persistGreenIfNeeded();
+  playbackRound = active;
+  playbackHole = active.currentHole;
+  active = null;
+  roundEdit = false;
+  holeEdit = false;
   stopGps();
   screen = "playback";
   render();
+}
+
+function persistGreenIfNeeded(): void {
+  if (screen === "green") {
+    const marks = map?.getPuttMarks();
+    if (marks) greenPutts = marks.map((p) => ({ ...p }));
+    persistGreenPutts();
+  }
 }
 
 function renderHole(): void {
@@ -1319,7 +1427,7 @@ function renderHole(): void {
   app().innerHTML = `
     <div class="hole-shell">
       <header class="hole-header">
-          ${holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="icon-btn hole-gear" data-act="settings" aria-label="Settings">${GEAR}</button>`}
+          ${roundEdit ? `<button class="icon-btn" data-act="done-edit" aria-label="Done editing">‹</button>` : holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="icon-btn hole-gear" data-act="settings" aria-label="Settings">${GEAR}</button>`}
           <div class="hole-nav">
             <button class="hole-step" data-act="prev" aria-label="Previous hole">‹</button>
             <button class="hole-num" data-act="holes" aria-label="Choose hole">${h.number}</button>
@@ -1338,7 +1446,8 @@ function renderHole(): void {
         <div class="hud-right" id="hud-right"></div>
         <div class="bottom-left-stack">
           <div id="last-shot" class="last-shot" hidden></div>
-          ${active.mode === "demo" ? `<button class="demo-chip" data-act="reset-demo">PREVIEW</button>` : ""}
+          ${active.mode === "demo" && !roundEdit ? `<button class="demo-chip" data-act="reset-demo">PREVIEW</button>` : ""}
+          ${roundEdit ? `<button class="done-edit-pill" data-act="done-edit">Done Editing</button>` : ""}
         </div>
         <button class="gps-recenter" data-act="recenter" aria-label="Recenter map">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 19.2 19 12 15.4 4.8 19z" fill="currentColor"/></svg>
@@ -1406,12 +1515,14 @@ function renderHole(): void {
   });
   map.resize();
   if (!player) player = { ...teeSpot(h) };
+  keepEditPlayerOnHole();
   syncMap(true);
   updateHoleHud();
   bindHole();
   if (shotEditorOpen && selectedShotId) focusSelectedShot(!shotAdjustSnap);
   shotAdjustSnap = false;
-  if (active.mode === "live") startGps();
+  if (liveGpsActive()) startGps();
+  else stopGps();
 }
 
 function holePickerHtml(current: number): string {
@@ -1460,7 +1571,11 @@ function syncMap(fit = false): void {
     player: player ?? teeSpot(h),
     target,
     mode: settings.mapMode,
-    demoDrag: active.mode === "demo",
+    demoDrag: active.mode === "demo" && !roundEdit,
+    liveGps: liveGpsActive() && Boolean(gps),
+    gpsAccuracyM: gps?.accuracy ?? 0,
+    frameMode: swingsOf(active.holes[h.number - 1]).length === 0 ? "overview" : "approach",
+    editShots: roundEdit || holeEdit,
     shots: active.holes[h.number - 1].shots,
     fit,
     fitAnchor: teeSpot(h),
@@ -1613,10 +1728,37 @@ function refreshLastShot(): void {
     el.textContent = "";
     return;
   }
-  const yards = formatYards(yardsBetween(last.start, player), settings.units);
+  const editing = roundEdit || Boolean(active.finishedAt);
+  const raw = editing ? last.distanceYards : yardsBetween(last.start, player);
+  if (editing && raw < 1) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  const yards = formatYards(raw, settings.units);
   const unit = unitSuffix(settings.units);
   el.hidden = false;
   el.innerHTML = `<span class="last-shot-top"><span class="last-dot"></span><span class="last-shot-label">Last shot</span></span><strong>${yards} ${unit}</strong>`;
+}
+
+function fitYardageCard(root: ParentNode | null): void {
+  if (!root) return;
+  root.querySelectorAll<HTMLElement>(".fmb, .fmb-rail").forEach((card) => {
+    const wide = [...card.querySelectorAll(".bf, .mid")].some((node) => (node.textContent ?? "").replace(/\D/g, "").length >= 4);
+    card.classList.toggle("wide-yards", wide);
+  });
+}
+
+function keepEditPlayerOnHole(): void {
+  if (!active || liveGpsActive()) return;
+  if (!(roundEdit || active.finishedAt || active.mode === "demo")) return;
+  const hole = holeData();
+  const last = swingsOf(active.holes[active.currentHole - 1]).at(-1);
+  const anchors = [hole.teePoint, hole.greenCenter, last?.start, last?.end].filter((point): point is LatLng => Boolean(point));
+  const limit = roundEdit || active.finishedAt ? 120 : 700;
+  const at = player;
+  if (at && anchors.some((point) => yardsBetween(at, point) < limit)) return;
+  player = last ? { ...last.start } : { ...teeSpot(hole) };
 }
 
 function updateHoleHud(): void {
@@ -1625,7 +1767,7 @@ function updateHoleHud(): void {
   if (!hud) return;
   const trn = settings.tournamentMode;
   const units = settings.units;
-  const stale = active.mode === "live" && lastFixAt > 0 && Date.now() - lastFixAt > 10000;
+  const stale = liveGpsActive() && (gpsStale || (lastFixAt > 0 && Date.now() - lastFixAt > 5000));
   const dim = stale ? "yard-dim" : "";
   const showPlays = !trn && settings.playsLike;
   const plays = (yards: number, from: LatLng, to: LatLng): string => {
@@ -1674,34 +1816,47 @@ function updateHoleHud(): void {
         <div class="bf">${formatYards(hud.front, units)}</div>
       </div>
       <button class="util green-btn" data-act="green">${FLAG_GREEN}<span>GREEN</span></button>`;
+    fitYardageCard(right);
     right.querySelector("[data-act=green]")?.addEventListener("click", () => openGreenView());
   }
   const strip = document.getElementById("club-strip");
   if (strip) {
     strip.classList.toggle("open", clubPicker);
-    if (!clubPicker) strip.innerHTML = "";
-    else {
-      const lie = player ? detectLie(player, holeData(), course()) : "tee";
-      const remain = player ? yardsBetween(player, currentPin()) : 150;
-      const first = !active || swingsOf(active.holes[active.currentHole - 1]).length === 0;
-      const holeScore = active?.holes[active.currentHole - 1];
-      const suggested = (first || lie === "tee") && holeScore ? suggestedTeeClub(holeScore) : suggestClub(remain, settings.clubs, lie);
-      strip.innerHTML = `<div class="club-strip-bar"><button class="tap-map" data-act="tap-map" aria-label="Tap map to place shot"><span>Tap map</span> <span>to place</span> <span>shot</span></button></div><i class="club-strip-rule" aria-hidden="true"></i><div class="club-chips">${bagClubs()
-        .map((c) => `<button class="${c.name === suggested ? "suggested" : ""}" data-club="${esc(c.name)}">${esc(clubLabel(c.name))}</button>`)
-        .join("")}</div>`;
-      strip.querySelector("[data-act=tap-map]")?.addEventListener("click", () => {
-        placeShot = true;
-        placeFocus = false;
-        clubPicker = true;
-        syncPlacePrompt();
-        syncMap();
-        updateHoleHud();
-      });
-      strip.querySelectorAll<HTMLElement>("[data-club]").forEach((el) => {
-        el.addEventListener("click", () => logShot(el.dataset.club || "7i"));
-      });
-      const chips = strip.querySelector<HTMLElement>(".club-chips");
-      centerClubChip(chips, chips?.querySelector<HTMLElement>("button.suggested") ?? null);
+    if (!clubPicker) {
+      strip.innerHTML = "";
+      strip.dataset.ready = "";
+    } else {
+      const suggested = suggestedClubNow();
+      const chosen = userPickedClub ?? suggested;
+      const signature = bagClubs().map((c) => c.name).join("|");
+      if (strip.dataset.ready !== signature) {
+        strip.innerHTML = `<div class="club-strip-bar"><button class="tap-map" data-act="tap-map" aria-label="Tap map to place shot"><span>Tap map</span> <span>to place</span> <span>shot</span></button></div><i class="club-strip-rule" aria-hidden="true"></i><div class="club-chips">${bagClubs()
+          .map((c) => `<button class="${c.name === chosen ? "suggested" : ""}" data-club="${esc(c.name)}">${esc(clubLabel(c.name))}</button>`)
+          .join("")}</div>`;
+        strip.dataset.ready = signature;
+        strip.querySelector("[data-act=tap-map]")?.addEventListener("click", () => {
+          placeShot = true;
+          placeFocus = false;
+          clubPicker = true;
+          syncPlacePrompt();
+          syncMap();
+          updateHoleHud();
+        });
+        strip.querySelectorAll<HTMLElement>("[data-club]").forEach((el) => {
+          el.addEventListener("click", () => {
+            userPickedClub = el.dataset.club || "7i";
+            strip.querySelectorAll<HTMLElement>("[data-club]").forEach((chip) => {
+              chip.classList.toggle("suggested", chip.dataset.club === userPickedClub);
+            });
+          });
+        });
+        const chips = strip.querySelector<HTMLElement>(".club-chips");
+        centerClubChip(chips, chips?.querySelector<HTMLElement>(`[data-club="${CSS.escape(chosen)}"]`) ?? null);
+      } else {
+        strip.querySelectorAll<HTMLElement>("[data-club]").forEach((chip) => {
+          chip.classList.toggle("suggested", chip.dataset.club === chosen);
+        });
+      }
     }
   }
   syncPlacePrompt();
@@ -1709,9 +1864,10 @@ function updateHoleHud(): void {
   renderCompanion(hud, dim);
   const warn = document.getElementById("gps-warn");
   if (warn) {
-    if (active.mode === "live" && gpsError) warn.innerHTML = `<div class="gps-warn">${esc(gpsError)}</div>`;
+    if (!liveGpsActive()) warn.innerHTML = "";
+    else if (gpsError) warn.innerHTML = `<div class="gps-warn">${esc(gpsError)}</div>`;
     else if (stale) warn.innerHTML = `<div class="gps-warn">Last fix ${Math.round((Date.now() - lastFixAt) / 1000)} s ago</div>`;
-    else if (active.mode === "live" && gps && gps.accuracy > 15)
+    else if (gps && gps.accuracy > 15)
       warn.innerHTML = `<div class="gps-warn">GPS ±${Math.round(gps.accuracy)} m</div>`;
     else warn.innerHTML = "";
   }
@@ -1747,7 +1903,7 @@ function renderCompanion(hud: NonNullable<ReturnType<HoleMap["hud"]>>, dim: stri
         <p class="rail-title">${esc(course().displayName)}</p>
         <p class="rail-sub">${esc(teeShortName(tee()))} Tees · ${tee().totalYardage.toLocaleString()} yd · Par ${course().par}</p>
       </div>
-      <span class="gps-pill">${active.mode === "demo" ? "PREVIEW" : gps ? "GPS" : "GPS …"}</span>
+      <span class="gps-pill">${roundEdit || active.finishedAt ? "EDIT" : active.mode === "demo" ? "PREVIEW" : gps ? "GPS" : "GPS …"}</span>
     </div>
     <section class="card">
       <div class="fmb-rail ${dim}">
@@ -1764,6 +1920,7 @@ function renderCompanion(hud: NonNullable<ReturnType<HoleMap["hud"]>>, dim: stri
       <button data-act="scorecard">Scorecard</button>
       <button data-act="finish">Finish</button>
     </div>`;
+  fitYardageCard(comp);
   comp.querySelector("[data-act=green]")?.addEventListener("click", () => openGreenView());
   comp.querySelector("[data-act=shots]")?.addEventListener("click", () => {
     shotsHole = active!.currentHole;
@@ -1784,30 +1941,42 @@ function refreshAttrib(): void {
 }
 
 
+function refreshGreenGpsNote(): void {
+  const note = document.getElementById("green-gps-note");
+  if (!note) return;
+  if (!liveGpsActive()) {
+    note.textContent = "";
+    note.hidden = true;
+    return;
+  }
+  const text = greenGpsNote || gpsError || (gpsStale ? "GPS fix is stale" : "");
+  note.textContent = text;
+  note.hidden = !text;
+}
+
 function lockPinAtGps(): void {
-  if (!active) return;
-  if (!player) {
-    toast(active.mode === "live" ? "Waiting for GPS" : "Waiting for position");
+  if (!active || !liveGpsActive()) return;
+  if (!gps || !liveFixUsable()) {
+    greenGpsNote = "No usable GPS fix yet — pin was not moved";
+    refreshGreenGpsNote();
+    toast(greenGpsNote);
     return;
   }
-  if (!onGreenFringe(player, 5)) {
-    toast("Move onto the green or drag the flag");
-    return;
-  }
-  pinOverride = { ...player };
+  const at = { lat: gps.lat, lng: gps.lng };
+  pinOverride = { ...at };
   const pinned = active.holes[active.currentHole - 1];
-  pinned.pin = { ...player };
+  pinned.pin = { ...at };
   if (pinned.putts > 0) relinkShots(pinned);
   persist();
+  greenGpsNote = "";
   if (screen === "green") syncGreen();
   else {
     syncMap();
     updateHoleHud();
   }
-  const weak =
-    active.mode === "live" &&
-    (!gps || gps.accuracy > 15 || (lastFixAt > 0 && Date.now() - lastFixAt > 10000));
-  toast(weak ? "Pin set · weak GPS" : "Pin set to your location");
+  refreshGreenGpsNote();
+  const weak = gps.accuracy > 15;
+  toast(weak ? "Pin set · weak GPS" : "Pin locked to your GPS");
 }
 
 function holesThru(round: Round): number {
@@ -1972,8 +2141,17 @@ function bindHole(): void {
   app().querySelectorAll<HTMLElement>("[data-jump]").forEach((el) => {
     el.addEventListener("click", () => jumpHole(Number(el.dataset.jump)));
   });
-  app().querySelector("[data-act=shot]")?.addEventListener("click", () => openClubPicker());
-  app().querySelector("[data-act=add-shot]")?.addEventListener("click", () => openClubPicker());
+  app().querySelector("[data-act=shot]")?.addEventListener("click", () => {
+    if (clubPicker) logShot(clubToLog());
+    else openClubPicker();
+  });
+  app().querySelector("[data-act=add-shot]")?.addEventListener("click", () => {
+    if (clubPicker) logShot(clubToLog());
+    else openClubPicker();
+  });
+  app().querySelectorAll("[data-act=done-edit]").forEach((el) => {
+    el.addEventListener("click", () => exitRoundEdit());
+  });
   app().querySelector("[data-act=cancel-place]")?.addEventListener("click", () => cancelPlaceShot());
   app().querySelector("[data-act=place-here]")?.addEventListener("click", () => confirmPlaceShot());
   app().querySelector("[data-act=edit-back]")?.addEventListener("click", () => exitHoleEdit());
@@ -2249,17 +2427,18 @@ function jumpHole(n: number): void {
   moveShotId = null;
   shotEditorOpen = false;
   const hs = active.holes[active.currentHole - 1];
-  if (holeStrokes(hs) > 0) hs.holed = true;
+  if (!roundEdit && n !== active.currentHole && (hs.putts > 0 || hs.holed)) hs.holed = true;
   active.currentHole = n;
   pinOverride = null;
   target = null;
   approachTarget = null;
   roundSheet = false;
   clubPicker = false;
+  clearClubOverride();
   placeShot = false;
   placeFocus = false;
   holePicker = false;
-  player = active.mode === "demo" ? { ...teeSpot() } : player;
+  player = active.mode === "demo" || roundEdit ? { ...teeSpot() } : player;
   render();
 }
 
@@ -2275,7 +2454,7 @@ function openClubPicker(): void {
 
 function logShot(club: string): void {
   if (!active) return;
-  if (active.mode === "live" && !liveFixUsable()) {
+  if (liveGpsActive() && !liveFixUsable()) {
     toast("Waiting for GPS fix — tap map to place shot");
     return;
   }
@@ -2300,6 +2479,7 @@ function logShot(club: string): void {
   hs.shots.push(shot);
   renumberHole(hs);
   clubPicker = false;
+  clearClubOverride();
   moveShotId = null;
   persist();
   render();
@@ -2598,11 +2778,20 @@ function refreshApproachHeader(): void {
   if (pill) pill.textContent = approachHeaderText();
 }
 
-function placeLoggedPutt(): void {
+function placeLoggedPutt(at?: LatLng): void {
   if (!active) return;
   const hs = active.holes[active.currentHole - 1];
+  if (liveGpsActive() && !at) {
+    if (!gps || !liveFixUsable()) {
+      greenGpsNote = "No usable GPS fix yet — putt was not placed";
+      refreshGreenGpsNote();
+      toast(greenGpsNote);
+      return;
+    }
+  }
   player = map?.getPlayer() ?? player;
-  greenPutts.push(nextPuttSpot(greenPutts));
+  greenPutts.push(at ? { ...at } : nextPuttSpot(greenPutts));
+  greenGpsNote = "";
   persistGreenPutts();
   syncGreen();
   paintGreenSg();
@@ -2624,8 +2813,10 @@ function renderGreenView(): void {
       <header class="green-head">
         <div class="green-head-row">
           <button class="back-pill" data-act="back">‹ Hole ${h.number}</button>
-          <button class="lock-pin" data-act="lock-gps">Lock Pin at GPS</button>
+          ${liveGpsActive() ? `<button class="lock-pin" data-act="lock-gps">Lock Pin at GPS</button>` : ""}
         </div>
+        ${roundEdit ? `<button class="done-edit-pill" data-act="done-edit">Done Editing</button>` : ""}
+        <div id="green-gps-note" class="gps-warn" hidden></div>
       </header>
       <div class="green-dock">
         <div class="putt-step">
@@ -2655,12 +2846,25 @@ function renderGreenView(): void {
       approachTarget = { ...p };
       refreshApproachHeader();
     },
+    onPlacePutt: (p) => placeLoggedPutt(p),
+    onPuttTap: (index) => {
+      if (!roundEdit) return;
+      greenPutts.splice(index, 1);
+      persistGreenPutts();
+      syncGreen();
+      paintGreenSg();
+      const label = document.getElementById("putt-label");
+      if (label && active) label.textContent = puttCountLabel(active.holes[active.currentHole - 1].putts);
+    },
     onImagery: () => refreshAttrib(),
   });
   map.resize();
   syncGreen();
   paintGreenSg();
-  if (active.mode === "live") startGps();
+  refreshGreenGpsNote();
+  if (liveGpsActive()) startGps();
+  else stopGps();
+  app().querySelector("[data-act=done-edit]")?.addEventListener("click", () => exitRoundEdit());
   app().querySelector("[data-act=back]")?.addEventListener("click", () => {
     const marks = map?.getPuttMarks();
     if (marks) greenPutts = marks.map((p) => ({ ...p }));
@@ -2690,13 +2894,17 @@ function syncGreen(): void {
     course: course(),
     hole: h,
     pin: currentPin(),
-    player: player ?? teeSpot(h),
+    player: liveGpsActive() && gps ? { lat: gps.lat, lng: gps.lng } : (player ?? teeSpot(h)),
     target: null,
     mode: settings.mapMode,
     demoDrag: false,
     view: "green",
     puttMarks: greenPutts,
     approachTarget: approachTarget ?? h.greenCenter,
+    liveGps: liveGpsActive() && Boolean(gps),
+    gpsAccuracyM: gps?.accuracy ?? 0,
+    showApproach: !liveGpsActive() && !roundEdit,
+    puttPlace: roundEdit,
     fit: greenNeedsFit,
     frameTop: 64,
     frameBottom: 86,
@@ -2821,6 +3029,7 @@ function openHoleEdit(holeNo: number, back: "scorecard" | "playback" | "shots"):
   active.currentHole = holeNo;
   shotsHole = holeNo;
   holeEdit = true;
+  if (active.finishedAt) roundEdit = true;
   placeShot = false;
   placeFocus = false;
   editReturn = back;
@@ -2873,9 +3082,10 @@ function placeEditedShot(at: LatLng): void {
     start: { ...at },
     end: { ...at },
     origin: { ...at },
-    club: fromShotBar
-      ? suggestedPlacedClub(at, lie, hs)
-      : suggestClub(Math.max(1, yardsBetween(at, hs.pin)), settings.clubs, lie),
+    club: userPickedClub
+      ?? (fromShotBar
+        ? suggestedPlacedClub(at, lie, hs)
+        : suggestClub(Math.max(1, yardsBetween(at, hs.pin)), settings.clubs, lie)),
     lie,
     endLie: lie,
     distanceYards: 0,
@@ -2889,6 +3099,7 @@ function placeEditedShot(at: LatLng): void {
   placeShot = false;
   placeFocus = false;
   clubPicker = false;
+  clearClubOverride();
   map?.cancelPlaceFocus();
   persist();
   openShotEditor(shot.id);
@@ -3093,6 +3304,7 @@ function renderPlayback(): void {
         </div>
       </section>
       <button class="watch-replay" data-act="replay">▶ Watch Shot Tracer Replay</button>
+      <button class="watch-replay edit-round" data-act="edit-round">Edit Round</button>
       <div class="analytics-head"><span>ROUND ANALYTICS</span><span>Tap any card to drill down</span></div>
       <section class="telemetry-grid">
         <button class="tele-card" data-drill="fwy" aria-label="Fairway drill-down">
@@ -3335,6 +3547,7 @@ function bindPlayback(round: Round, sg: ReturnType<typeof strokesGainedRound>): 
     });
   });
   app().querySelector("[data-act=replay]")?.addEventListener("click", () => openTracer(round));
+  app().querySelector("[data-act=edit-round]")?.addEventListener("click", () => openRoundEdit(round));
   app().querySelectorAll<HTMLElement>("[data-drill]").forEach((el) => {
     el.addEventListener("click", () => {
       const drill = el.dataset.drill;

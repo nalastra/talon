@@ -1,7 +1,7 @@
 import {
-  bearingDeg,
+  classifyGreenMiss,
   detectLie,
-  fairwayApproachBearing,
+  lateralMissSide,
   lieLabel,
   toLocalYards,
   yardsBetween,
@@ -75,19 +75,13 @@ function girHit(h: HoleScore, hole: HoleData, course: CourseData): boolean {
   return last.endLie === "green" || detectLie(last.end, hole, course) === "green";
 }
 
-function lateralCross(hole: HoleData, at: LatLng): number {
-  const loc = toLocalYards(hole.teePoint, at);
-  const br = (bearingDeg(hole.teePoint, hole.greenCenter) * Math.PI) / 180;
-  return loc.e * Math.cos(br) - loc.n * Math.sin(br);
-}
-
 export type MissSide = "left" | "fairway" | "right";
 
 export function teeMissSide(h: HoleScore, hole: HoleData, course: CourseData): MissSide {
   if (fwyHit(h, hole, course)) return "fairway";
   const at = landingPoint(h);
   if (!at) return "right";
-  return lateralCross(hole, at) < 0 ? "left" : "right";
+  return lateralMissSide(hole.teePoint, hole.greenCenter, at);
 }
 
 function landingLie(h: HoleScore, hole: HoleData, course: CourseData): Shot["lie"] {
@@ -136,13 +130,13 @@ function approachLanding(h: HoleScore): LatLng | null {
 
 export type GreenMiss = "long" | "short" | "left" | "right";
 
-export function greenMissDir(hole: HoleData, pin: LatLng, landing: LatLng): GreenMiss {
-  const br = (fairwayApproachBearing(hole) * Math.PI) / 180;
-  const loc = toLocalYards(pin, landing);
-  const fwd = loc.e * Math.sin(br) + loc.n * Math.cos(br);
-  const lat = loc.e * Math.cos(br) - loc.n * Math.sin(br);
-  if (Math.abs(fwd) >= Math.abs(lat)) return fwd >= 0 ? "long" : "short";
-  return lat < 0 ? "left" : "right";
+export function greenMissDir(hole: HoleData, pin: LatLng, landing: LatLng, origin?: LatLng): GreenMiss {
+  const from = origin ?? hole.teePoint;
+  return classifyGreenMiss(from, pin, landing);
+}
+
+function approachOrigin(h: HoleScore, hole: HoleData): LatLng {
+  return approachShot(h)?.start ?? hole.teePoint;
 }
 
 function sgForShot(sg: RoundSg, shotId: string): number {
@@ -410,16 +404,20 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
     const land = approachLanding(h);
     if (!land) continue;
     const hit = girHit(h, holeOf(h.number), course);
-    const br = (fairwayApproachBearing(holeOf(h.number)) * Math.PI) / 180;
-    const loc = toLocalYards(h.pin, land);
-    const fwd = loc.e * Math.sin(br) + loc.n * Math.cos(br);
-    const lat = loc.e * Math.cos(br) - loc.n * Math.sin(br);
+    const origin = approachOrigin(h, holeOf(h.number));
+    const axis = toLocalYards(origin, h.pin);
+    const len = Math.hypot(axis.e, axis.n) || 1;
+    const fx = axis.e / len;
+    const fy = axis.n / len;
+    const rel = toLocalYards(h.pin, land);
+    const fwd = rel.e * fx + rel.n * fy;
+    const cross = fx * rel.n - fy * rel.e;
     dots.push({
-      x: Math.max(-1, Math.min(1, lat / 28)),
+      x: Math.max(-1, Math.min(1, -cross / 28)),
       y: Math.max(-1, Math.min(1, -fwd / 28)),
       hit,
     });
-    if (!hit) missCounts[greenMissDir(holeOf(h.number), h.pin, land)] += 1;
+    if (!hit) missCounts[greenMissDir(holeOf(h.number), h.pin, land, origin)] += 1;
   }
   const missTotal = missCounts.long + missCounts.short + missCounts.left + missCounts.right;
   const missPct = {
@@ -460,7 +458,7 @@ export function buildRoundAnalytics(round: Round, course: CourseData, benchmark:
 
   const approachLog: ApproachLogRow[] = approachRows.map(({ h, shot, land, prox }) => {
     const hit = girHit(h, holeOf(h.number), course);
-    const dir = greenMissDir(holeOf(h.number), h.pin, land);
+    const dir = greenMissDir(holeOf(h.number), h.pin, land, approachOrigin(h, holeOf(h.number)));
     const scramble = !hit && holeStrokes(h) <= h.par;
     const lie = lieLabel(shot.lie);
     const landing = hit ? "Green" : lieLabel(shot.endLie || detectLie(land, holeOf(h.number), course));

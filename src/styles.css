@@ -37,6 +37,16 @@
   }
 }
 
+/* iPhone Duo cover: keep interactive controls out of the top-right capsule. */
+@media (orientation: portrait) and (max-width: 430px) and (max-height: 700px) {
+  :root {
+    --sat-right: max(80px, env(safe-area-inset-right, 0px));
+    --edge-right: max(80px, env(safe-area-inset-right, 0px));
+  }
+  .hud-right { top: 132px; }
+  .rounds-screen { padding-top: max(132px, calc(12px + var(--sat-top))); }
+}
+
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
@@ -715,6 +725,28 @@ button { cursor: pointer; }
   margin: 2px 0 4px;
   font-variant-numeric: tabular-nums;
 }
+.fmb.wide-yards {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.fmb.wide-yards .bf {
+  font-size: 14px;
+  letter-spacing: -0.03em;
+}
+.fmb.wide-yards .mid {
+  font-size: 22px;
+  letter-spacing: -0.05em;
+}
+.fmb .bf,
+.fmb .mid,
+.fmb-rail .bf,
+.fmb-rail .mid {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.fmb-rail.wide-yards .bf { font-size: 14px; letter-spacing: -0.03em; }
+.fmb-rail.wide-yards .mid { font-size: 24px; letter-spacing: -0.05em; }
 .util {
   min-height: 36px;
   border-radius: 12px;
@@ -2073,10 +2105,37 @@ body:has(.club-strip.open) .toast {
 }
 .round-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: stretch;
 }
+.round-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.round-edit {
+  min-height: 44px;
+  min-width: 52px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #1C2735;
+  color: #2dd4bf;
+  font-size: 12px;
+  font-weight: 800;
+}
+.done-edit-pill {
+  align-self: flex-start;
+  min-height: 44px;
+  margin-top: 6px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-teal);
+  background: var(--map-card);
+  color: var(--accent-teal);
+  font-weight: 800;
+}
+.green-head .done-edit-pill { margin-left: 0; }
 .round-row .card {
   width: 100%;
   text-align: left;
