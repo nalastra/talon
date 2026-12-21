@@ -165,6 +165,22 @@ button { cursor: pointer; }
   flex: 0 0 auto;
 }
 .icon-btn svg { width: 20px; height: 20px; }
+.icon-btn[data-act="back"],
+.icon-btn[data-act="view-hole-back"],
+.icon-btn[data-act="edit-back"],
+.icon-btn[data-act="done-edit"] {
+  width: 48px;
+  height: 48px;
+  color: #f5f8fb;
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1;
+}
+.back-pill {
+  font-size: 18px;
+  font-weight: 800;
+  color: #f5f8fb;
+}
 .hole-gear svg,
 .icon-btn[data-act="settings"] svg { width: 22px; height: 22px; }
 
@@ -1085,6 +1101,13 @@ body:has(.club-strip.open) .toast {
     max-width: calc(100% - 104px);
   }
   .setup-screen .course-list { margin-top: 56px; }
+  .tracer-top {
+    right: 100px;
+    left: 8px;
+  }
+  .shot-replay-top {
+    padding-right: 100px;
+  }
   .drill-hero { margin-right: 96px; }
   .drill-head { position: relative; z-index: 4; }
   .drill-done { position: relative; z-index: 5; pointer-events: auto; }
@@ -2919,7 +2942,7 @@ body:has(.club-strip.open) .toast {
   justify-content: center;
   gap: 6px;
 }
-.summary-back { border: 0; background: transparent; color: #2dd4bf; padding: 0 2px; }
+.summary-back { border: 0; background: transparent; color: #f5f8fb; padding: 0 2px; font-size: 20px; font-weight: 800; }
 .summary-nav-right { display: flex; align-items: center; gap: 8px; }
 .summary-pill { padding: 0 12px; }
 .summary-pill svg, .summary-share svg { width: 16px; height: 16px; }
@@ -3358,7 +3381,7 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   gap: 10px;
 }
 .drill-card { border-radius: 16px; padding: 10px; }
-.fwy-plot, .gir-plot { max-height: 280px; }
+.fwy-plot, .gir-plot, .lag-plot { max-height: none; width: 100%; }
 .drill-kicker { color: #8FA3B8; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; }
 .drill-hero {
   display: grid;
@@ -3667,7 +3690,7 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   position: absolute;
   left: 50%;
   top: calc(118px + var(--sat-top));
-  transform: translateX(-50%);
+  transform: translateX(-50%) translateY(8px);
   z-index: 4;
   padding: 6px 10px;
   border-radius: 12px;
@@ -3676,6 +3699,9 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms ease, transform 280ms ease;
 }
 .shot-dock {
   position: absolute;
@@ -3688,11 +3714,20 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   background: #111822;
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
-  animation: shot-dock-in 220ms ease;
+  opacity: 0;
+  transform: translateY(16px);
+  pointer-events: none;
+  transition: opacity 280ms ease, transform 280ms ease;
 }
-@keyframes shot-dock-in {
-  from { transform: translateY(18px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
+.shot-replay.result-in .shot-callout {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
+}
+.shot-replay.result-in .shot-dock {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
 }
 .shot-dock-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 8px; }
 .shot-actions { display: grid; grid-template-columns: 1.3fr 1fr 0.8fr; gap: 6px; margin-top: 0; }
@@ -3701,6 +3736,22 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .shot-actions .watch-full { border: 1px solid rgba(255,255,255,0.12); background: #1C2735; color: #F5F8FB; }
 .shot-actions .to-summary { border: 0; background: transparent; color: #D8E2EC; }
 @media (min-width: 700px) {
+  .tracer-top {
+    left: 10px;
+    right: 128px;
+    width: auto;
+  }
+  .shot-replay-top {
+    right: 128px;
+    padding-right: 14px;
+  }
+  .tracer-screen,
+  .shot-replay,
+  .tracer-screen canvas,
+  .shot-replay canvas {
+    width: 100%;
+    height: 100%;
+  }
   .drill-sheet {
     left: 0;
     right: 0;
@@ -3720,21 +3771,31 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .rounds-tools { display: flex; flex-direction: column; gap: 8px; }
 .rounds-stats {
   display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 14px;
+}
+.rounds-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 52px;
+}
+.rounds-stats strong {
+  color: #f5f8fb;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 .rounds-stats span {
-  min-height: 32px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: #151e28;
-  border: 1px solid var(--hairline);
-  color: #d8e2ec;
-  font-size: 12px;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  font-variant-numeric: tabular-nums;
+  color: #8fa3b8;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.rounds-stats i {
+  width: 1px;
+  background: rgba(255, 255, 255, 0.14);
 }
 .rounds-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .rounds-chips button {
@@ -3827,7 +3888,8 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .fwy-split .hit { color: #E8FFF8; }
 .fwy-split .right { color: #FB7185; }
 .fwy-plot, .gir-plot { width: 100%; height: auto; display: block; }
-.green-compass .gir-plot { width: 100%; }
+.green-compass .gir-plot { width: 100%; max-width: none; }
+.green-compass .plot-open { width: 100%; }
 .shot-adjust-bar {
   position: absolute;
   left: 12px;
@@ -4012,6 +4074,26 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
   font-variant-numeric: tabular-nums;
 }
 .lag-plot { width: 100%; height: auto; display: block; }
+.lag-buckets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.lag-buckets button {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: #151e28;
+  color: #d8e2ec;
+  font-size: 12px;
+  font-weight: 800;
+}
+.lag-buckets button.on { background: #2dd4bf; color: #06201c; border-color: #2dd4bf; }
+.lag-summary, .lag-callout {
+  margin: 0 0 8px;
+  color: #d8e2ec;
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.lag-callout { margin: 8px 0 0; color: #f5f8fb; }
 .highlight-row {
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -4035,4 +4117,11 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 @media (orientation: portrait) and (min-aspect-ratio: 3/5) and (max-width: 560px) {
   .plot-close { margin-top: 8px; }
   .drill-hero.four { margin-right: 0; }
+  .tracer-top {
+    left: 8px;
+    right: 100px;
+  }
+  .shot-replay-top {
+    padding-right: 100px;
+  }
 }

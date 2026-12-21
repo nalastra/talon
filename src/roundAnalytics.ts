@@ -122,11 +122,11 @@ function approachShot(h: HoleScore): Shot | null {
 }
 
 function approachLanding(h: HoleScore): LatLng | null {
+  const shot = approachShot(h);
+  if (shot && shot.distanceYards >= 1) return shot.end;
   const putt = h.shots.find((s) => s.putt);
   if (putt) return putt.start;
-  const shot = approachShot(h);
-  if (!shot || shot.distanceYards < 1) return null;
-  return shot.end;
+  return null;
 }
 
 export type GreenMiss = "long" | "short" | "left" | "right";

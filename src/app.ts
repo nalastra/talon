@@ -11,7 +11,7 @@ import {
 } from "./courses";
 import { clubMark } from "./clubMark";
 import { recalculateHoleAndRound, recalculateRound } from "./roundRecalc";
-import { fairwayMissLayout, fairwayMissX, fairwayPlotY, fairwayScale, girDotPx, girPlotLayout, lagDotPx, lagPlotLayout } from "./dispersionPlot";
+import { fairwayMissLayout, fairwayMissX, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
 import { buildHighlightReel, highlightAdvanceStillArmed, type HighlightShot } from "./highlights";
 import { liveClubTapLogsAtGps, mapPlacementArmed } from "./liveShot";
 import { PUTT_DISTANCE_CHIPS, clampPuttToPolygon, puttAtFeetOnGreen, puttFeetFromPin } from "./puttPlace";
@@ -157,6 +157,9 @@ let tracerEpoch = 0;
 let summarySheet: "fwy" | "gir" | "putts" | "drive" | "sg" | null = null;
 let plotExpand: "fwy" | "gir" | "lag" | null = null;
 let plotDetail = "";
+let lagBucket: LagBucket = "all";
+let lagCallout = "";
+let singleShotReveal = 0;
 let highlightQueue: HighlightShot[] = [];
 let highlightCursor = 0;
 let highlightAdvance = 0;
@@ -169,6 +172,7 @@ let singleShot: {
   phase: "pre_flight" | "animating" | "held";
   t: number;
   beatMs: number;
+  resultVisible: boolean;
 } | null = null;
 let singleShotRaf = 0;
 let singleShotBorn = 0;
@@ -1054,9 +1058,11 @@ function renderRounds(): void {
         </header>
         <div class="rounds-tools">
           <div class="rounds-stats" aria-label="Round summary">
-            <span>${finished.length} Round${finished.length === 1 ? "" : "s"}</span>
-            <span>Avg ${avg ?? "—"}</span>
-            <span>Best ${best ?? "—"}</span>
+            <div><strong>${finished.length}</strong><span>Round${finished.length === 1 ? "" : "s"}</span></div>
+            <i aria-hidden="true"></i>
+            <div><strong>${avg ?? "—"}</strong><span>Avg</span></div>
+            <i aria-hidden="true"></i>
+            <div><strong>${best ?? "—"}</strong><span>Best</span></div>
           </div>
           <div class="rounds-chips" role="group" aria-label="Filter rounds by course">
             ${chips.map(([id, label]) => `<button class="${roundsCourseFilter === id ? "on" : ""}" data-course-filter="${id}">${label}</button>`).join("")}
@@ -4000,6 +4006,8 @@ function closeSummarySheet(): void {
 function closeSingleShot(): void {
   const back = singleShot?.returnSheet ?? null;
   clearHighlightReel();
+  window.clearTimeout(singleShotReveal);
+  singleShotReveal = 0;
   singleShot = null;
   cancelAnimationFrame(singleShotRaf);
   singleShotRaf = 0;
@@ -4048,9 +4056,10 @@ function openSingleShot(round: Round, shotId: string, badge: string): void {
     badge,
     phase: "pre_flight",
     t: 0,
-    beatMs: 700,
+    beatMs: SHOT_LEAD_MS,
+    resultVisible: false,
   };
-  singleShotBorn = performance.now();
+  singleShotBorn = 0;
   summarySheet = null;
   tracerOpen = false;
   render();
@@ -4104,6 +4113,7 @@ function bindSummarySheet(): void {
     render();
   });
   bindPlotDots();
+  bindLagLeave();
   const sheet = app().querySelector<HTMLElement>(".drill-sheet");
   const body = app().querySelector<HTMLElement>(".drill-body");
   const zone = app().querySelector<HTMLElement>("[data-drill-drag]");
@@ -4139,6 +4149,35 @@ function bindPlotDots(): void {
       plotDetail = text;
       const detail = document.getElementById("plot-detail");
       if (detail) detail.textContent = text || "Tap a dot for hole, club, distance, and miss";
+    });
+  });
+}
+
+function bindLagLeave(): void {
+  if (summarySheet !== "putts" || !playbackRound) return;
+  const round = playbackRound;
+  const analytics = buildRoundAnalytics(round, getCourse(courses, round.courseId), settings.sgBenchmark);
+  app().querySelectorAll<HTMLElement>("[data-lag-bucket]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const next = el.dataset.lagBucket;
+      if (next === "all" || next === "15-25" || next === "25-40" || next === "40+") {
+        lagBucket = next;
+        lagCallout = "";
+        render();
+      }
+    });
+  });
+  app().querySelectorAll<SVGElement>(".lag-card .plot-dot").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const index = Number(el.getAttribute("data-dot"));
+      const dot = analytics.putts.lagLeaves[index];
+      if (!dot) return;
+      lagCallout = lagLeaveCallout(dot);
+      const callout = document.getElementById("lag-callout");
+      if (callout) callout.textContent = lagCallout;
     });
   });
 }
@@ -4199,68 +4238,69 @@ function fairwayPlotHtml(f: RoundAnalytics["fwy"], expanded = false): string {
       <text x="${(right + 2).toFixed(1)}" y="24" text-anchor="start" fill="#FB7185" font-size="${font}" font-weight="800">${yards}y</text>`;
   }).join("");
   const dots = f.dots.map((dot, index) => {
-    const jitter = dot.side === "fairway" ? ((dot.hole % 5) - 2) * 5 : 0;
+    const jitter = dot.side === "fairway" ? ((dot.hole % 5) - 2) * 8 : 0;
     const x = fairwayMissX(dot.side, dot.yardsOff, layout, jitter);
     const y = yFor(dot.yards);
     const fill = dot.side === "fairway" ? "#2DD4BF" : dot.side === "left" ? "#F5B73B" : "#FB7185";
     const tag = expanded ? `<text x="${(x + 7).toFixed(1)}" y="${(y - 6 - (index % 3) * 8).toFixed(1)}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
     return `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${expanded ? 6.5 : 5.2}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
-  return `<svg class="fwy-plot" viewBox="0 0 320 360" role="img" aria-label="Fairway dispersion">
-    <rect x="8" y="16" width="304" height="328" rx="22" fill="#102016"/>
-    <path d="M8 16 H${(layout.cx - layout.stripHalf).toFixed(1)} V344 H8 Z" fill="#1a3324"/>
-    <path d="M${(layout.cx + layout.stripHalf).toFixed(1)} 16 H312 V344 H${(layout.cx + layout.stripHalf).toFixed(1)} Z" fill="#1a3324"/>
-    <path d="M${(layout.cx - layout.stripHalf + 4).toFixed(1)} 28 C${(layout.cx - layout.stripHalf).toFixed(1)} 120 ${(layout.cx - layout.stripHalf).toFixed(1)} 230 ${(layout.cx - layout.stripHalf + 6).toFixed(1)} 332 H${(layout.cx + layout.stripHalf - 6).toFixed(1)} C${(layout.cx + layout.stripHalf).toFixed(1)} 230 ${(layout.cx + layout.stripHalf).toFixed(1)} 120 ${(layout.cx + layout.stripHalf - 4).toFixed(1)} 28 Z" fill="#1f7a45"/>
-    <rect x="${(layout.cx - 18).toFixed(1)}" y="324" width="36" height="16" rx="3" fill="#d6c39a"/>
+  return `<svg class="fwy-plot" viewBox="0 0 400 360" role="img" aria-label="Fairway dispersion">
+    <rect x="4" y="16" width="392" height="328" rx="22" fill="#102016"/>
+    <path d="M4 16 H${(layout.cx - layout.stripHalf).toFixed(1)} V344 H4 Z" fill="#1a3324"/>
+    <path d="M${(layout.cx + layout.stripHalf).toFixed(1)} 16 H396 V344 H${(layout.cx + layout.stripHalf).toFixed(1)} Z" fill="#1a3324"/>
+    <path d="M${(layout.cx - layout.stripHalf + 6).toFixed(1)} 28 C${(layout.cx - layout.stripHalf).toFixed(1)} 120 ${(layout.cx - layout.stripHalf).toFixed(1)} 230 ${(layout.cx - layout.stripHalf + 8).toFixed(1)} 332 H${(layout.cx + layout.stripHalf - 8).toFixed(1)} C${(layout.cx + layout.stripHalf).toFixed(1)} 230 ${(layout.cx + layout.stripHalf).toFixed(1)} 120 ${(layout.cx + layout.stripHalf - 6).toFixed(1)} 28 Z" fill="#1f7a45"/>
+    <rect x="${(layout.cx - 22).toFixed(1)}" y="324" width="44" height="16" rx="3" fill="#d6c39a"/>
     ${guides}
     ${arcs}
     ${dots}
   </svg>`;
 }
 
+function telemetryGreen(layout: { cx: number; cy: number; ftPx: number }, greenFt: number, rings: number[], expanded: boolean): string {
+  const greenR = greenFt * layout.ftPx;
+  const fringeR = greenR + 10;
+  const ringHtml = rings.filter((ft) => ft < greenFt - 1).map((ft) => {
+    const r = ft * layout.ftPx;
+    return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(232,255,248,0.42)" stroke-width="1"/>
+      <text x="${(layout.cx + 6).toFixed(1)}" y="${(layout.cy - r - 3).toFixed(1)}" fill="rgba(232,255,248,0.78)" font-size="${expanded ? 12 : 10}" font-weight="700">${ft} ft</text>`;
+  }).join("");
+  return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${fringeR.toFixed(1)}" fill="#163528"/>
+    <circle cx="${layout.cx}" cy="${layout.cy}" r="${greenR.toFixed(1)}" fill="#0f3d2c" stroke="rgba(167,243,208,0.35)" stroke-width="1.2"/>
+    ${ringHtml}
+    <circle cx="${layout.cx}" cy="${layout.cy}" r="5.5" fill="#07140f" stroke="#d7efe6" stroke-width="1.2"/>
+    <circle cx="${layout.cx}" cy="${layout.cy}" r="2.1" fill="#e8fff8"/>`;
+}
+
 function girPlotHtml(dots: RoundAnalytics["gir"]["dots"], expanded = false): string {
   const layout = girPlotLayout(dots);
-  const rings = [10, 20, 30].map((ft, i) => {
-    const r = ft * layout.ftPx;
-    const labelX = layout.cx + (i === 1 ? -r - 28 : r + 4);
-    return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
-      <text x="${labelX}" y="${layout.cy - r + 12}" fill="rgba(245,248,251,0.72)" font-size="${expanded ? 13 : 10}" font-weight="700">${ft} ft</text>`;
-  }).join("");
   const marks = dots.map((dot, index) => {
-    const pt = girDotPx(dot, layout);
+    const pt = girPlotPoint(dot, layout);
     const tag = expanded ? `<text x="${(pt.x + 7).toFixed(1)}" y="${(pt.y - 6 - (index % 3) * 8).toFixed(1)}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
-    return `<circle class="plot-dot" data-plot="gir" data-dot="${index}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
+    return `<circle class="plot-dot" data-plot="gir" data-dot="${index}" data-hit="${dot.hit ? "1" : "0"}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
-  return `<svg class="gir-plot" viewBox="0 0 320 330" aria-hidden="true">
-    <path d="M160 42 C214 38 268 78 274 138 C282 206 246 268 188 286 C132 304 62 276 46 214 C30 150 62 78 112 52 C128 44 144 44 160 42 Z" fill="#245c38"/>
-    <path d="M160 58 C206 56 250 90 254 140 C260 196 230 248 182 262 C134 276 78 252 66 204 C54 154 80 96 122 72 C134 64 146 60 160 58 Z" fill="#1f8a4c" stroke="rgba(255,255,255,0.2)" stroke-width="1.5"/>
-    ${rings}
-    <circle cx="${layout.cx}" cy="${layout.cy}" r="3.4" fill="#0D131A"/>
-    <path d="M160 168 V112" stroke="#F5B73B" stroke-width="2.4"/>
-    <path d="M160 112 h22 l-6 8 6 8 h-22 z" fill="#F5B73B"/>
+  return `<svg class="gir-plot" viewBox="0 0 360 360" role="img" aria-label="GIR proximity">
+    ${telemetryGreen(layout, layout.greenFt, [10, 20, 30], expanded)}
     ${marks}
   </svg>`;
 }
 
+function visibleLagLeaves(dots: RoundAnalytics["putts"]["lagLeaves"]): Array<RoundAnalytics["putts"]["lagLeaves"][number] & { sourceIndex: number }> {
+  return dots.map((dot, sourceIndex) => ({ ...dot, sourceIndex })).filter((dot) => lagInBucket(dot.feet, lagBucket));
+}
+
 function lagPlotHtml(dots: RoundAnalytics["putts"]["lagLeaves"], expanded = false): string {
-  const layout = lagPlotLayout(dots);
-  const rings = [3, 6, 10].map((ft) => {
-    const r = ft * layout.ftPx;
-    return `<circle cx="${layout.cx}" cy="${layout.cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
-      <text x="${layout.cx}" y="${(layout.cy - r - 4).toFixed(1)}" text-anchor="middle" fill="rgba(245,248,251,0.86)" stroke="#145c32" stroke-width="3" paint-order="stroke" font-size="${expanded ? 13 : 10}" font-weight="700">${ft} ft</text>`;
-  }).join("");
-  const marks = dots.map((dot, index) => {
+  const shown = expanded ? dots.map((dot, sourceIndex) => ({ ...dot, sourceIndex })) : visibleLagLeaves(dots);
+  const layout = lagPlotLayout(shown);
+  const greenFt = 164 / Math.max(0.01, layout.ftPx);
+  const marks = shown.map((dot, index) => {
     const pt = lagDotPx(dot, layout);
-    const fill = dot.made ? "#2DD4BF" : dot.putts >= 3 ? "#FB7185" : "#F5B73B";
+    const fill = dot.made ? "#2DD4BF" : dot.feet >= 40 ? "#FB7185" : dot.feet >= 25 ? "#F5B73B" : "#7DD3FC";
     const tag = expanded ? `<text x="${(pt.x + 7).toFixed(1)}" y="${(pt.y - 6 - (index % 3) * 8).toFixed(1)}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
-    return `<circle class="plot-dot" data-plot="lag" data-dot="${index}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
+    return `<circle class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
-  return `<svg class="lag-plot" viewBox="0 0 320 330" role="img" aria-label="Putting lag leave">
-    <circle cx="${layout.cx}" cy="${layout.cy}" r="132" fill="#1f7a45"/>
-    ${rings}
-    <circle cx="${layout.cx}" cy="${layout.cy}" r="4" fill="#0D131A"/>
-    <path d="M${layout.cx} ${layout.cy} V${layout.cy - 42}" stroke="#F5B73B" stroke-width="2.4"/>
-    <path d="M${layout.cx} ${layout.cy - 42} h18 l-5 7 5 7 h-18 z" fill="#F5B73B"/>
+  return `<svg class="lag-plot" viewBox="0 0 360 360" role="img" aria-label="Putting lag leave">
+    ${telemetryGreen(layout, greenFt, [3, 6, 10], expanded)}
     ${marks}
   </svg>`;
 }
@@ -4359,9 +4399,19 @@ function puttSheetHtml(a: RoundAnalytics): string {
       </div>
       ${p.three === 0 ? `<span class="zero-three">Zero 3-putts</span>` : ""}
     </section>
-    <section class="drill-card">
+    <section class="drill-card lag-card">
       <div class="drill-kicker">LAG LEAVE</div>
+      <div class="lag-buckets" role="group" aria-label="Starting distance">
+        ${([["all", "All"], ["15-25", "15–25 ft"], ["25-40", "25–40 ft"], ["40+", "40+ ft"]] as const).map(([id, label]) => `<button type="button" class="${lagBucket === id ? "on" : ""}" data-lag-bucket="${id}">${label}</button>`).join("")}
+      </div>
+      ${(() => {
+        const summary = lagLeaveSummary(visibleLagLeaves(p.lagLeaves));
+        return summary
+          ? `<p class="lag-summary">Avg leave: ${summary.avgLeaveFt.toFixed(1)} ft (${Math.round(summary.pctOfStart * 100)}% of start)</p>`
+          : `<p class="lag-summary">Avg leave: —</p>`;
+      })()}
       <button class="plot-open" data-expand="lag" aria-label="Expand lag leave">${lagPlotHtml(p.lagLeaves)}</button>
+      <p class="lag-callout" id="lag-callout">${esc(lagCallout || "Tap a dot for start, leave, and putts")}</p>
     </section>
     <section class="drill-card">
       <div class="drill-kicker">MAKE % BY DISTANCE</div>
@@ -4456,7 +4506,7 @@ function renderSingleShot(round: Round): void {
   const clubDist = `${shot.club} · ${dist}`;
   const sotd = Boolean(state.badge);
   app().innerHTML = `
-    <div class="shot-replay" data-single-shot="${esc(shot.id)}" data-shot-phase="${state.phase}">
+    <div class="shot-replay${state.resultVisible ? " result-in" : ""}" data-single-shot="${esc(shot.id)}" data-shot-phase="${state.phase}">
       <canvas id="hole-canvas" aria-label="Single shot replay"></canvas>
       <header class="shot-replay-top">
         <div class="sheet-grab" aria-hidden="true"><i></i></div>
@@ -4466,15 +4516,15 @@ function renderSingleShot(round: Round): void {
         </div>
         <div class="shot-progress"><i style="width:${held ? 100 : Math.round(state.t * 100)}%"></i></div>
       </header>
-      ${held ? `<div class="shot-callout">${esc(dist)} → ${esc(prox)}</div>` : ""}
-      ${held ? `<div class="shot-dock">
+      <div class="shot-callout">${esc(dist)} → ${esc(prox)}</div>
+      <div class="shot-dock">
         ${sotd ? `<div class="shot-dock-top"><span class="sotd-kicker">${esc(state.badge)}</span><span class="sg-pill ${(sg?.sg ?? 0) >= 0 ? "pos" : "neg"}">${signedSg(sg?.sg ?? 0)} SG</span></div>` : ""}
         <div class="shot-actions">
           <button class="replay-again" data-act="shot-again">↺ Replay Shot</button>
           <button class="watch-full" data-act="shot-full">Watch Full Round</button>
           <button class="to-summary" data-act="shot-back">Summary</button>
         </div>
-      </div>` : ""}
+      </div>
     </div>`;
   const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
   map = new HoleMap({ canvas });
@@ -4505,13 +4555,21 @@ function renderSingleShot(round: Round): void {
   }
   app().querySelectorAll("[data-act=shot-back]").forEach((el) => el.addEventListener("click", () => closeSingleShot()));
   app().querySelector("[data-act=shot-again]")?.addEventListener("click", () => {
-    if (!singleShot) return;
+    if (!singleShot || !map) return;
     clearHighlightAdvance();
+    window.clearTimeout(singleShotReveal);
+    singleShotReveal = 0;
     singleShot.phase = "pre_flight";
     singleShot.t = 0;
-    singleShot.beatMs = 350;
-    singleShotBorn = performance.now();
-    render();
+    singleShot.beatMs = SHOT_LEAD_MS;
+    singleShot.resultVisible = false;
+    singleShotBorn = 0;
+    const root = document.querySelector<HTMLElement>("[data-single-shot]");
+    root?.classList.remove("result-in");
+    if (root) root.dataset.shotPhase = "pre_flight";
+    const replayShot = findShot(round, singleShot.shotId);
+    if (replayShot) map.setTracer(singleShotTracer(replayShot, singleShot));
+    startSingleShotLoop(round);
   });
   app().querySelector("[data-act=shot-full]")?.addEventListener("click", () => {
     clearHighlightReel();
@@ -4551,9 +4609,14 @@ type TracerShotState = import("./map/holeMap").TracerState;
 
 function startSingleShotLoop(round: Round): void {
   cancelAnimationFrame(singleShotRaf);
+  const armLeadIn = () => {
+    if (!singleShot || singleShot.phase !== "pre_flight" || singleShotBorn) return;
+    singleShotBorn = performance.now();
+  };
+  requestAnimationFrame(() => requestAnimationFrame(armLeadIn));
   const tick = (now: number) => {
     if (!singleShot || screen !== "playback") return;
-    if (singleShot.phase === "pre_flight" && now - singleShotBorn >= singleShot.beatMs) {
+    if (singleShot.phase === "pre_flight" && singleShotBorn && now - singleShotBorn >= singleShot.beatMs) {
       singleShot.phase = "animating";
       singleShot.t = 0;
       singleShotBorn = now;
@@ -4564,7 +4627,18 @@ function startSingleShotLoop(round: Round): void {
       singleShot.t = Math.min(1, (now - singleShotBorn) / 1250);
       if (singleShot.t >= 1) {
         singleShot.phase = "held";
-        render();
+        const shot = findShot(round, singleShot.shotId);
+        if (shot && map) map.setTracer(singleShotTracer(shot, singleShot));
+        const root = document.querySelector<HTMLElement>("[data-single-shot]");
+        if (root) root.dataset.shotPhase = "held";
+        const bar = document.querySelector<HTMLElement>(".shot-progress i");
+        if (bar) bar.style.width = "100%";
+        window.clearTimeout(singleShotReveal);
+        singleShotReveal = window.setTimeout(() => {
+          if (!singleShot || singleShot.phase !== "held") return;
+          singleShot.resultVisible = true;
+          document.querySelector<HTMLElement>("[data-single-shot]")?.classList.add("result-in");
+        }, SHOT_LAND_MS);
         const index = highlightQueue.findIndex((item) => item.shotId === singleShot?.shotId && item.badge === singleShot?.badge);
         const next = index >= 0 ? highlightQueue[index + 1] : undefined;
         if (next) {
@@ -4576,7 +4650,7 @@ function startSingleShotLoop(round: Round): void {
             if (screen !== "playback" || !playbackRound) return;
             if (highlightQueue[highlightCursor]?.shotId !== next.shotId) return;
             openSingleShot(playbackRound, next.shotId, next.badge);
-          }, 1400);
+          }, SHOT_LAND_MS + 1400);
         }
         return;
       }

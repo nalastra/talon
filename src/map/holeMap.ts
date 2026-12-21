@@ -527,10 +527,9 @@ export class HoleMap {
     this.dpr = nextDpr;
     this.width = nextW;
     this.height = nextH;
-    // CSS pixels and the backing bitmap stay the same aspect. Equal X/Y scale
-    // only — never a percentage box that can stretch a stale canvas.
-    this.canvas.style.width = `${this.width}px`;
-    this.canvas.style.height = `${this.height}px`;
+    // Fill the host so a stale pixel height cannot leave a dark band under the map.
+    this.canvas.style.width = "100%";
+    this.canvas.style.height = "100%";
     this.canvas.style.transform = "none";
     this.canvas.style.transformOrigin = "0 0";
     const bitmapW = Math.max(1, Math.round(this.width * this.dpr));

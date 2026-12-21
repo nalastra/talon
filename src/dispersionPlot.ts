@@ -22,17 +22,45 @@ export interface GirPlotLayout {
   cx: number;
   cy: number;
   ftPx: number;
+  greenFt: number;
 }
 
-export function girPlotLayout(dots: Array<{ x: number; y: number }>, radiusPx = 132): GirPlotLayout {
-  const farthestFt = Math.max(30, ...dots.map((dot) => Math.hypot(dot.x, dot.y) * 3));
-  return { cx: 160, cy: 168, ftPx: radiusPx / (farthestFt * 1.12) };
+export function girGreenRadiusFt(dots: Array<{ hit: boolean; proxFt: number }>): number {
+  const hits = dots.filter((dot) => dot.hit).map((dot) => dot.proxFt);
+  const farthestHit = hits.length ? Math.max(...hits) : 28;
+  return Math.max(42, Math.ceil(farthestHit + 4));
+}
+
+export function girPlotLayout(
+  dots: Array<{ x: number; y: number; hit?: boolean; proxFt?: number }>,
+  radiusPx = 156,
+): GirPlotLayout {
+  const greenFt = girGreenRadiusFt(dots.map((dot) => ({ hit: Boolean(dot.hit), proxFt: dot.proxFt ?? Math.hypot(dot.x, dot.y) * 3 })));
+  return { cx: 180, cy: 180, ftPx: radiusPx / greenFt, greenFt };
 }
 
 export function girDotPx(dot: { x: number; y: number }, layout: GirPlotLayout): { x: number; y: number } {
   return {
     x: layout.cx + dot.x * 3 * layout.ftPx,
     y: layout.cy - dot.y * 3 * layout.ftPx,
+  };
+}
+
+/** Hits plot at pin distance on the green. Misses keep their bearing and stay outside the green, clamped to the plot edge when they are farther than the view. */
+export function girPlotPoint(
+  dot: { x: number; y: number; hit: boolean; proxFt: number },
+  layout: GirPlotLayout,
+): { x: number; y: number } {
+  const yards = Math.hypot(dot.x, dot.y);
+  const ux = yards > 0.05 ? dot.x / yards : 0;
+  const uy = yards > 0.05 ? dot.y / yards : -1;
+  const maxFt = 170 / Math.max(0.01, layout.ftPx);
+  const distFt = dot.hit
+    ? Math.min(dot.proxFt, layout.greenFt - 2)
+    : Math.min(Math.max(dot.proxFt, layout.greenFt + 5), maxFt);
+  return {
+    x: layout.cx + ux * distFt * layout.ftPx,
+    y: layout.cy - uy * distFt * layout.ftPx,
   };
 }
 
@@ -46,12 +74,12 @@ export interface FairwayMissLayout {
 }
 
 /** Plot misses by yards off the fairway edge, with the fairway strip kept in the center. */
-export function fairwayMissLayout(yardsOff: number[], width = 320): FairwayMissLayout {
+export function fairwayMissLayout(yardsOff: number[], width = 400): FairwayMissLayout {
   const widest = yardsOff.length ? Math.max(8, ...yardsOff) : 20;
   const maxOff = Math.max(10, Math.ceil((widest + 4) / 5) * 5);
   const cx = width / 2;
-  const stripHalf = 36;
-  const roughSpan = 92;
+  const stripHalf = 108;
+  const roughSpan = 72;
   const offPx = roughSpan / maxOff;
   return {
     cx,
@@ -75,10 +103,37 @@ export interface LagPlotLayout {
   ftPx: number;
 }
 
-export function lagPlotLayout(dots: Array<{ x: number; y: number }>, radiusPx = 118): LagPlotLayout {
+export function lagPlotLayout(dots: Array<{ x: number; y: number }>, radiusPx = 164): LagPlotLayout {
   const farthest = Math.max(10, ...dots.filter((dot) => Math.hypot(dot.x, dot.y) > 0.2).map((dot) => Math.hypot(dot.x, dot.y)));
-  return { cx: 160, cy: 168, ftPx: radiusPx / (farthest * 1.15) };
+  return { cx: 180, cy: 180, ftPx: radiusPx / (farthest * 1.15) };
 }
+
+export type LagBucket = "all" | "15-25" | "25-40" | "40+";
+
+export function lagInBucket(feet: number, bucket: LagBucket): boolean {
+  if (bucket === "all") return true;
+  if (bucket === "15-25") return feet >= 15 && feet < 25;
+  if (bucket === "25-40") return feet >= 25 && feet < 40;
+  return feet >= 40;
+}
+
+export function lagLeaveSummary(dots: Array<{ feet: number; leaveFt: number; made: boolean }>): { avgLeaveFt: number; pctOfStart: number } | null {
+  const leaves = dots.filter((dot) => !dot.made && dot.feet > 0);
+  if (!leaves.length) return null;
+  const avgLeaveFt = leaves.reduce((sum, dot) => sum + dot.leaveFt, 0) / leaves.length;
+  const pctOfStart = leaves.reduce((sum, dot) => sum + dot.leaveFt / dot.feet, 0) / leaves.length;
+  return { avgLeaveFt, pctOfStart };
+}
+
+export function lagLeaveCallout(dot: { feet: number; leaveFt: number; made: boolean; putts: number }): string {
+  const start = Math.round(dot.feet);
+  const puttWord = dot.putts === 1 ? "1-putt" : `${dot.putts}-putt`;
+  if (dot.made) return `${start} ft -> holed (${puttWord})`;
+  return `${start} ft -> ${Math.round(dot.leaveFt)} ft left (${puttWord})`;
+}
+
+export const SHOT_LEAD_MS = 700;
+export const SHOT_LAND_MS = 700;
 
 export function lagDotPx(dot: { x: number; y: number }, layout: LagPlotLayout): { x: number; y: number } {
   return {
