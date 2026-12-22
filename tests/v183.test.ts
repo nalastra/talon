@@ -34,7 +34,7 @@ describe("yardage book delete", () => {
 
   it("wires the Books list delete through confirm, cleanup, and a fresh map", () => {
     const app = readFileSync("src/app.ts", "utf8");
-    assert.match(app, /function importBookText\(text: string\): void \{[\s\S]*books\.push\(imported\);[\s\S]*scoutBookId = imported\.id;/);
+    assert.match(app, /function importBookText\(text: string\): void \{[\s\S]*books\.push\(imported\);/);
     assert.doesNotMatch(app, /\+ New Book/);
     assert.match(readFileSync("src/yardageBook.ts", "utf8"), /Import always creates a separate book/);
   });
@@ -58,7 +58,7 @@ describe("V1.8.3 release-gate fixes", () => {
     assert.ok(select);
     assert.match(select[0], /scoutSheet = "up"/);
     assert.match(select[0], /applyScoutSheet\(\)/);
-    const open = app.match(/function openScout\(\): void \{[\s\S]*?\n\}/);
+    const open = app.match(/function openScoutBook\(id: string\): void \{[\s\S]*?\n\}/);
     assert.ok(open);
     assert.match(open[0], /scoutSheet = "auto"/);
     const exit = app.match(/\[data-act=exit-scout\][\s\S]*?\n  \}\);/);

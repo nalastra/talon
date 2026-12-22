@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { fairwayMissLayout, fairwayPlotY, fairwayScale, spreadFairwayDots, spreadRadialMarks } from "../src/dispersionPlot";
+import { fairwayMissLayout, fairwayMissX, fairwayPlotY, fairwayScale, spreadFairwayDots, spreadRadialMarks } from "../src/dispersionPlot";
 import { bagForProfile, carryChart, createProfile, defaultBag, roundProfileId } from "../src/profiles";
 import {
   chooseClub,
@@ -224,6 +224,8 @@ describe("fairway yardage-preserving spread", () => {
     for (let i = 0; i < dots.length; i++) {
       assert.ok(Math.abs(spread[i].y - yFor(dots[i].yards)) < 0.01, `hole ${dots[i].hole} left its yardage`);
     }
+    assert.ok(Math.abs(spread[3].x - fairwayMissX("left", 12, layout)) < 0.01);
+    assert.ok(Math.abs(spread[4].x - fairwayMissX("left", 12, layout)) < 0.01);
     for (let i = 0; i < 3; i++) {
       for (let j = i + 1; j < 3; j++) {
         const gap = Math.hypot(spread[i].x - spread[j].x, spread[i].y - spread[j].y);
@@ -233,8 +235,7 @@ describe("fairway yardage-preserving spread", () => {
     }
     assert.ok(spread[3].x < layout.cx - layout.stripHalf);
     assert.ok(spread[4].x < layout.cx - layout.stripHalf);
-    const leftGap = Math.hypot(spread[3].x - spread[4].x, spread[3].y - spread[4].y);
-    assert.ok(leftGap >= 16, `left misses stayed ${leftGap.toFixed(1)}px apart`);
+    assert.ok(Math.abs(spread[3].x - spread[4].x) < 0.01, "left misses stayed on their true miss distance");
   });
 
   it("fans a same-yardage fairway cluster across the lane without moving yardage", () => {
@@ -261,8 +262,8 @@ describe("fairway yardage-preserving spread", () => {
 
 describe("V1.8 shell and lag backlog", () => {
   it("bumps the service worker shell cache to v13", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v21/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v21/);
   });
 
   it("keeps the expanded lag plot on the active bucket and resets lag state", () => {

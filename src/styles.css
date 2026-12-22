@@ -5117,7 +5117,12 @@ body:has(.round-menu) .toast.undo {
 }
 .books-screen { padding: 12px 16px 24px; }
 .books-screen .topbar { display: flex; align-items: center; justify-content: space-between; min-height: 56px; }
-.books-screen h1 { margin: 0; font-size: 20px; }
+@media (orientation: portrait) and (min-aspect-ratio: 3/5) and (max-width: 560px) {
+  .books-screen .topbar { margin-bottom: 78px; }
+}
+.books-screen h1 { margin: 0 auto 0 0; font-size: 20px; }
+.books-screen .setup-book, .books-screen .book-pick { width: 100%; margin-top: 8px; }
+.books-screen textarea { width: 100%; min-height: 88px; margin-top: 8px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.12); background: #111822; color: #f5f8fb; padding: 10px; }
 .books-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .book-manage-row {
   display: flex;
@@ -5129,8 +5134,60 @@ body:has(.round-menu) .toast.undo {
   border: 1px solid rgba(255,255,255,0.1);
   background: #151e28;
 }
-.book-manage-row span { min-width: 0; flex: 1; }
-.book-manage-row strong, .book-manage-row small { display: block; }
+.book-manage-row.on, .book-pick.on { border-color: #2dd4bf; }
+.book-manage-row span, .book-open { min-width: 0; flex: 1; }
+.book-open {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 4px 0;
+}
+.book-open:disabled { opacity: 0.55; }
+.book-manage-row strong, .book-manage-row small, .book-open strong, .book-open small, .book-pick strong, .book-pick small { display: block; }
+.book-course-picks { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.book-course-picks button {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.12);
+  background: #111822;
+  text-align: left;
+  padding: 0 12px;
+  font-weight: 750;
+}
+.book-course-picks button.on { border-color: #2dd4bf; color: #2dd4bf; }
+.book-popup {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 8, 12, 0.72);
+}
+.book-popup .confirm-card { max-height: calc(100% - 36px); overflow: auto; }
+.book-popup .plan-input { width: 100%; min-height: 44px; margin-bottom: 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.12); background: #111822; color: #f5f8fb; padding: 0 10px; }
+.round-sheet .menu-action {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(17, 24, 34, 0.55);
+  color: #f5f8fb;
+  font-weight: 800;
+  font-size: 15px;
+  text-align: left;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.aim-card.scout-aim { width: max-content; padding: 5px 7px; }
+.aim-card.scout-aim .aim-top, .aim-card.scout-aim .aim-bot { gap: 6px; }
+.aim-card.scout-aim strong, .aim-card.scout-aim .aim-top strong, .aim-card.scout-aim .aim-bot strong { font-size: 16px; color: #F5F8FB; }
+.aim-card.scout-aim.dragging strong, .aim-card.scout-aim.dragging .aim-bot strong { color: #fff; }
+.book-pin .pin-leader { display: none; }
 .book-manage-row small { margin-top: 2px; color: #8FA3B8; font-size: 12px; font-weight: 700; }
 .book-manage-row .book-delete {
   min-width: 72px;

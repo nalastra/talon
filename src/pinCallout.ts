@@ -40,9 +40,9 @@ function overlaps(a: ScreenBox, b: ScreenBox, pad = 6): boolean {
 }
 
 /**
- * Keep the dot on the pin. Park the pill further outward from the fairway
- * centerline, then slide along the hole until it clears the yardage card,
- * the Duo capsule, and pills already placed.
+ * Park the yardage card immediately beside its pin. Nearby pins pass in the
+ * opposite side so the cards do not cover each other. Flip only when the
+ * preferred side would leave the screen or cover a fixed control.
  */
 export function placePinCallout(input: {
   dotX: number;
@@ -58,37 +58,100 @@ export function placePinCallout(input: {
   obstacles?: ScreenBox[];
   gap?: number;
   margin?: number;
+  side?: "left" | "right";
 }): CalloutPlacement {
-  const gap = input.gap ?? 16;
+  const gap = input.gap ?? 10;
   const margin = input.margin ?? 8;
   const obstacles = input.obstacles ?? [];
-  const side = centerlineSide(input.teeX, input.teeY, input.greenX, input.greenY, input.dotX, input.dotY);
-  const dx = input.greenX - input.teeX;
-  const dy = input.greenY - input.teeY;
-  const len = Math.hypot(dx, dy) || 1;
-  const alongX = dx / len;
-  const alongY = dy / len;
-  const out = side === "left" ? 1 : -1;
-  const perpX = alongY * out;
-  const perpY = -alongX * out;
-  const originX = input.dotX + perpX * (gap + input.pillW / 2) - input.pillW / 2;
-  const originY = input.dotY + perpY * (gap + input.pillH / 2) - input.pillH / 2;
+  const preferred = input.side ?? centerlineSide(input.teeX, input.teeY, input.greenX, input.greenY, input.dotX, input.dotY);
   const maxX = Math.max(margin, input.screenW - margin - input.pillW);
   const maxY = Math.max(margin, input.screenH - margin - input.pillH);
-  const hits = (x: number, y: number) => obstacles.some((box) => overlaps({ x, y, w: input.pillW, h: input.pillH }, box));
-  const steps = [0, 40, 72, 108, 148, 188, -40, -72, -108, -148];
-  let pillX = clamp(originX, margin, maxX);
-  let pillY = clamp(originY, margin, maxY);
-  for (const step of steps) {
-    const x = clamp(originX + alongX * step + perpX * (step === 0 ? 0 : 8), margin, maxX);
-    const y = clamp(originY + alongY * step + perpY * (step === 0 ? 0 : 8), margin, maxY);
-    if (!hits(x, y)) {
-      pillX = x;
-      pillY = y;
-      break;
+  const pillY = clamp(input.dotY - input.pillH / 2, margin, maxY);
+  const slot = (side: "left" | "right") => {
+    const raw = side === "right" ? input.dotX + gap : input.dotX - gap - input.pillW;
+    const pillX = clamp(raw, margin, maxX);
+    const adjacent = side === "right" ? pillX >= input.dotX + 2 : pillX + input.pillW <= input.dotX - 2;
+    const blocked = obstacles.some((box) => overlaps({ x: pillX, y: pillY, w: input.pillW, h: input.pillH }, box, 4));
+    return { side, pillX, adjacent, blocked };
+  };
+  const order: Array<"left" | "right"> = preferred === "left" ? ["left", "right"] : ["right", "left"];
+  const picked = order.map(slot).find((item) => item.adjacent && !item.blocked);
+  let side = picked?.side ?? preferred;
+  let pillX = picked?.pillX ?? slot(preferred).pillX;
+  let placedY = pillY;
+  if (!picked) {
+    const clear = (x: number, y: number) => !obstacles.some((box) => overlaps({ x, y, w: input.pillW, h: input.pillH }, box, 4));
+    const candidates: Array<{ side: "left" | "right"; x: number; y: number }> = [];
+    for (const candidate of order) {
+      const base = slot(candidate);
+      for (const shift of [0, input.pillH + 8, -(input.pillH + 8), 165 - pillY, 48, -48]) {
+        const y = clamp(pillY + shift, margin, maxY);
+        candidates.push({ side: candidate, x: base.pillX, y });
+      }
+    }
+    for (const box of obstacles) {
+      candidates.push({ side: "right", x: clamp(box.x + box.w + 6, margin, maxX), y: pillY });
+      candidates.push({ side: "left", x: clamp(box.x - 6 - input.pillW, margin, maxX), y: pillY });
+      candidates.push({ side: preferred, x: slot(preferred).pillX, y: clamp(box.y + box.h + 6, margin, maxY) });
+    }
+    const found = candidates.find((item) => clear(item.x, item.y));
+    if (found) {
+      side = found.side;
+      pillX = found.x;
+      placedY = found.y;
     }
   }
   const leaderX = clamp(input.dotX, pillX, pillX + input.pillW);
-  const leaderY = clamp(input.dotY, pillY, pillY + input.pillH);
-  return { side, pillX, pillY, leaderX, leaderY };
+  const leaderY = clamp(input.dotY, placedY, placedY + input.pillH);
+  return { side, pillX, pillY: placedY, leaderX, leaderY };
+}
+
+/**
+ * Keep a yardage card beside its own pin. Flip to the other side when that
+ * slot is free, and otherwise shift as little as possible instead of overlapping.
+ */
+export function placePinCard(input: {
+  dotX: number;
+  dotY: number;
+  screenW: number;
+  screenH: number;
+  pillW: number;
+  pillH: number;
+  side: "left" | "right";
+  obstacles?: ScreenBox[];
+  gap?: number;
+  margin?: number;
+}): CalloutPlacement {
+  const gap = input.gap ?? 8;
+  const margin = input.margin ?? 8;
+  const obstacles = input.obstacles ?? [];
+  const maxX = Math.max(margin, input.screenW - margin - input.pillW);
+  const maxY = Math.max(margin, input.screenH - margin - input.pillH);
+  const order: Array<"left" | "right"> = input.side === "left" ? ["left", "right"] : ["right", "left"];
+  const slot = (side: "left" | "right", shift: number) => {
+    const raw = side === "right" ? input.dotX + gap : input.dotX - gap - input.pillW;
+    const pillX = clamp(raw, margin, maxX);
+    const pillY = clamp(input.dotY - input.pillH / 2 + shift, margin, maxY);
+    const adjacent = side === "right" ? pillX >= input.dotX + 2 : pillX + input.pillW <= input.dotX - 2;
+    const box = { x: pillX, y: pillY, w: input.pillW, h: input.pillH };
+    const blocked = obstacles.some((other) => overlaps(box, other, 1));
+    return { side, pillX, pillY, adjacent, blocked, shift: Math.abs(shift) };
+  };
+  const shifts = [0];
+  const maxShift = Math.max(input.pillH * 4, 96);
+  for (let step = 3; step <= maxShift; step += 3) shifts.push(step, -step);
+  let best: ReturnType<typeof slot> | null = null;
+  for (const shift of shifts) {
+    for (const side of order) {
+      const candidate = slot(side, shift);
+      if (!candidate.adjacent || candidate.blocked) continue;
+      best = candidate;
+      break;
+    }
+    if (best) break;
+  }
+  const chosen = best ?? slot(input.side, 0);
+  const leaderX = clamp(input.dotX, chosen.pillX, chosen.pillX + input.pillW);
+  const leaderY = clamp(input.dotY, chosen.pillY, chosen.pillY + input.pillH);
+  return { side: chosen.side, pillX: chosen.pillX, pillY: chosen.pillY, leaderX, leaderY };
 }

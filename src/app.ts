@@ -11,7 +11,7 @@ import {
 } from "./courses";
 import { clubMark } from "./clubMark";
 import { recalculateHoleAndRound, recalculateRound } from "./roundRecalc";
-import { fairwayMissLayout, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, spreadFairwayDots, spreadRadialMarks, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
+import { fairwayMissLayout, fairwayMissMarks, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, spreadFairwayDots, spreadRadialMarks, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
 import { buildHighlightReel, highlightAdvanceStillArmed, type HighlightShot } from "./highlights";
 import { liveClubTapLogsAtGps, mapPlacementArmed } from "./liveShot";
 import { clampPuttToPolygon, manualPuttSpot, nextManualPuttFeet, puttFeetFromPin } from "./puttPlace";
@@ -37,7 +37,7 @@ import {
   yardsBetween,
 } from "./geo";
 import { HoleMap, type TracerShot, type TracerState } from "./map/holeMap";
-import { placePinCallout, type ScreenBox } from "./pinCallout";
+import { placePinCard, type ScreenBox } from "./pinCallout";
 import { keyboardOpen, lockComposerViewport } from "./keyboard";
 import { dropPinAtTarget, scoutPinYards, seedScoutTarget } from "./scoutMode";
 import { buildSampleReserveBook, SAMPLE_BOOK_NAME, SAMPLE_COURSE_ID } from "./sampleBook";
@@ -99,6 +99,7 @@ import {
   forgetBook,
   holesCovered,
   importSharedBook,
+  labelSides,
   loadBooks,
   loadStartPrefs,
   pinChipLabel,
@@ -173,7 +174,6 @@ let clubPicker = false;
 let userPickedClub: string | null = null;
 let roundEdit = false;
 let roundView = false;
-let roundsCourseFilter = "all";
 let clubSheetOpen = false;
 let viewEditReturn = false;
 let selectedPutt = -1;
@@ -245,7 +245,6 @@ let shotWaitMap = false;
 let undoShot: { hole: number; id: string; club: string } | null = null;
 let planOpen = false;
 let pinPopover: string | null = null;
-let roundMenu = false;
 let scoutHole = 1;
 let scoutBookId: string | null = null;
 let scoutTool: "pin" | "plan" | "books" | "menu" = "pin";
@@ -259,7 +258,8 @@ let scoutImportOpen = false;
 let holeScoreOpen = false;
 let scoutComposer: "plan" | "pin" | "rename" | null = null;
 let scoutGear = false;
-let bookSwitchOpen = false;
+let booksFrom: "setup" | "round" = "setup";
+let newBookDraft: { courseId: string; name: string } | null = null;
 let scoutSheet: "auto" | "up" | "down" = "auto";
 let restoreCamera: { center: LatLng; scale: number; rotation: number } | null = null;
 let skipNextHoleFit = false;
@@ -274,7 +274,8 @@ let holdStart = 0;
 const app = () => document.getElementById("app")!;
 
 function course(): CourseData {
-  return getCourse(courses, active?.courseId ?? prefs.courseId);
+  const id = screen === "scout" ? activeBook()?.courseId ?? prefs.courseId : active?.courseId ?? prefs.courseId;
+  return getCourse(courses, id);
 }
 function tee() {
   return getTee(course(), active?.teeId ?? prefs.teeId);
@@ -855,7 +856,6 @@ function renderSetup(): void {
             : ""
         }
         <button class="setup-book" data-act="yardage-book">Yardage Book</button>
-        <button class="setup-book" data-act="books">Yardage Books</button>
         <button class="cta ${active && !active.finishedAt ? "secondary-cta" : ""}" data-act="start">
           <span>Start Round · ${esc(teeShortName(t))} Tees · ${t.totalYardage.toLocaleString()} yd →</span>
         </button>
@@ -911,10 +911,6 @@ function bindSetup(): void {
       } else if (act === "resume") resumeRound();
       else if (act === "start") openStartSheet();
       else if (act === "yardage-book") openScout();
-      else if (act === "books") {
-        screen = "books";
-        render();
-      }
       else if (act === "cache") cacheSelectedCourse();
     });
   });
@@ -1053,7 +1049,6 @@ function startRound(): void {
   shotSheet = false;
   shotWaitMap = false;
   planOpen = false;
-  roundMenu = false;
   pinPopover = null;
   clearClubOverride();
   resetEditState();
@@ -1272,21 +1267,13 @@ function renderSettings(): void {
 }
 
 function renderRounds(): void {
-  const visible = rounds.filter((round) => {
-    const courseOk = roundsCourseFilter === "all" || round.courseId === roundsCourseFilter;
-    const profileOk = roundsProfileFilter === "all" || roundProfileId(round.profileId) === roundsProfileFilter;
-    return courseOk && profileOk;
-  });
+  const visible = rounds
+    .filter((round) => roundsProfileFilter === "all" || roundProfileId(round.profileId) === roundsProfileFilter)
+    .sort((a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt));
   const finished = visible.filter((round) => round.finishedAt);
   const totals = scoredRoundTotals(visible);
   const avg = totals.length ? Math.round(totals.reduce((sum, n) => sum + n, 0) / totals.length) : null;
   const best = totals.length ? Math.min(...totals) : null;
-  const chips = [
-    ["all", "All"],
-    ["reserve-spanos-park", "Reserve"],
-    ["micke-grove", "Micke Grove"],
-    ["swenson-park", "Swenson"],
-  ] as const;
   const profileChips = [["all", "All"], ["default", "Default"], ...profiles.map((profile) => [profile.id, profile.name] as const)];
   app().innerHTML = `
     <main class="screen scroll rounds-screen">
@@ -1303,9 +1290,6 @@ function renderRounds(): void {
             <div><strong>${avg ?? "—"}</strong><span>Avg</span></div>
             <i aria-hidden="true"></i>
             <div><strong>${best ?? "—"}</strong><span>Best</span></div>
-          </div>
-          <div class="rounds-chips" role="group" aria-label="Filter rounds by course">
-            ${chips.map(([id, label]) => `<button class="${roundsCourseFilter === id ? "on" : ""}" data-course-filter="${id}">${label}</button>`).join("")}
           </div>
           <div class="rounds-chips rounds-profile" role="group" aria-label="Filter rounds by player">
             ${profileChips.map(([id, label]) => `<button class="${roundsProfileFilter === id ? "on" : ""}" data-profile-filter="${esc(id)}">${esc(label)}</button>`).join("")}
@@ -1334,13 +1318,6 @@ function renderRounds(): void {
   app().querySelector("[data-act=back]")?.addEventListener("click", () => {
     screen = "setup";
     render();
-  });
-  app().querySelectorAll<HTMLElement>("[data-course-filter]").forEach((el) => {
-    el.addEventListener("click", () => {
-      roundsCourseFilter = el.dataset.courseFilter || "all";
-      keepScroll(".rounds-screen");
-      render();
-    });
   });
   app().querySelectorAll<HTMLElement>("[data-profile-filter]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -1749,7 +1726,6 @@ function finishRound(): void {
   roundEdit = false;
   roundView = false;
   holeEdit = false;
-  roundMenu = false;
   shotSheet = false;
   shotWaitMap = false;
   planOpen = false;
@@ -1868,14 +1844,12 @@ function renderHole(): void {
         </div>
         ${holeScoreOpen ? holeScoreSheetHtml() : ""}
         ${planOpen ? planDrawerHtml() : ""}
-        ${bookSwitchOpen ? bookSwitchHtml() : ""}
         ${holePicker ? holePickerHtml(h.number) : ""}
         ${shotEditorOpen ? liePillsHtml() : ""}
         ${shotEditorOpen ? shotAdjustBarHtml() : ""}
         ${clubSheetOpen ? shotClubSheetHtml() : ""}
       </div>
       <aside class="companion" id="companion"></aside>
-      ${roundMenu ? roundMenuHtml() : ""}
       ${roundSheet ? roundSettingsHtml() : ""}
     </div>`;
 
@@ -2417,10 +2391,6 @@ function lockPinAtGps(): void {
   toast(weak ? "Pin set · weak GPS" : "Pin locked to your GPS");
 }
 
-function holesThru(round: Round): number {
-  return round.holes.filter((h) => holeStrokes(h) > 0).length;
-}
-
 function sheetTeeDot(teeSet: { id: string; color: string }): string {
   const spec: Record<string, string> = {
     gold: "#D9A93A",
@@ -2439,8 +2409,6 @@ function roundSettingsHtml(): string {
   if (!active) return "";
   const tees = course().teeSets;
   const activeTee = tee();
-  const rel = formatRel(scoreToPar(active));
-  const thru = holesThru(active);
   const playsDisabled = tournamentOn();
   return `
     <div class="sheet-scrim" data-act="close-sheet"></div>
@@ -2450,7 +2418,7 @@ function roundSettingsHtml(): string {
         <div class="sheet-head">
           <button class="sheet-done" data-act="close-sheet" aria-label="Close Round & Settings">✕ Done</button>
           <div class="sheet-title">
-            <strong>Round & Settings</strong>
+            <strong>Round Settings</strong>
             <span>${esc(course().displayName)}</span>
           </div>
           <div class="sheet-capsule-safe" aria-hidden="true"></div>
@@ -2460,14 +2428,6 @@ function roundSettingsHtml(): string {
         <div class="sheet-section">
           <div class="sheet-kicker"><span>CURRENT ROUND</span><span>Hole ${active.currentHole} of 18</span></div>
           <div class="sheet-card">
-            <button class="sheet-score" data-act="scorecard">
-              <span class="sheet-badge">${esc(rel)}</span>
-              <span class="sheet-score-copy">
-                <strong>Scorecard</strong>
-                <span>Thru ${thru} · View & edit holes</span>
-              </span>
-              <span class="sheet-chevron" aria-hidden="true">›</span>
-            </button>
             <div class="sheet-actions">
               <button class="sheet-end" data-act="end-hole">End Hole ${active.currentHole} →</button>
               <button class="sheet-finish" data-act="finish-round">
@@ -2475,6 +2435,7 @@ function roundSettingsHtml(): string {
                 <span>Finish Round</span>
               </button>
             </div>
+            <button class="menu-action" data-act="switch-book">Switch / Manage Yardage Book<span aria-hidden="true">›</span></button>
           </div>
         </div>
         <div class="sheet-section">
@@ -2556,17 +2517,15 @@ function switchHud(): void {
   restoreCamera = map?.getCamera() ?? null;
   skipNextHoleFit = true;
   active.caddieHud = !active.caddieHud;
-  roundMenu = false;
   persist();
   render();
 }
 
 function bindHole(): void {
   app().querySelector(".hole-header [data-act=round-menu]")?.addEventListener("click", () => {
-    roundMenu = true;
+    roundSheet = true;
     render();
   });
-  bindRoundMenu();
   app().querySelector(".hole-header [data-act=scorecard]")?.addEventListener("click", () => {
     roundSheet = false;
     screen = "scorecard";
@@ -2605,7 +2564,6 @@ function bindHole(): void {
   });
   bindHoleScore();
   bindPlanDrawer();
-  bindBookSwitch();
   app().querySelector("[data-act=add-shot]")?.addEventListener("click", () => {
     if (clubPicker) logShot(clubToLog());
     else openClubPicker();
@@ -2795,12 +2753,11 @@ function bindRoundSheet(): void {
   const body = app().querySelector<HTMLElement>(".sheet-body");
   const zone = app().querySelector<HTMLElement>("[data-sheet-drag]");
   if (sheet && body && zone) bindSheetDrag(sheet, body, zone);
-  app().querySelector(".round-sheet [data-act=scorecard]")?.addEventListener("click", () => {
-    roundSheet = false;
-    screen = "scorecard";
-    render();
-  });
   app().querySelector("[data-act=end-hole]")?.addEventListener("click", () => endCurrentHole());
+  app().querySelector(".round-sheet [data-act=switch-book]")?.addEventListener("click", () => {
+    roundSheet = false;
+    openBookList("round");
+  });
   app().querySelector("[data-act=finish-round]")?.addEventListener("click", () => askFinishRound());
   app().querySelector("[data-act=map-sat]")?.addEventListener("click", () => {
     settings.mapMode = "sat";
@@ -2913,7 +2870,6 @@ function jumpHole(n: number): void {
   shotWaitMap = false;
   planOpen = false;
   holeScoreOpen = false;
-  roundMenu = false;
   pinPopover = null;
   clearClubOverride();
   placeShot = false;
@@ -3523,7 +3479,6 @@ function renderGreenView(): void {
       ${viewOnly() ? "" : `<div class="green-dock v19">
         <div class="row">
           <button data-act="gps-putt">GPS Putt</button>
-          <button data-act="undo-putt" ${putts <= 0 ? "disabled" : ""}>↺ Undo</button>
         </div>
         <div class="row">
           <div class="putt-stepper">
@@ -3583,7 +3538,6 @@ function renderGreenView(): void {
     render();
   });
   app().querySelector("[data-act=gps-putt]")?.addEventListener("click", () => logGpsPutt());
-  app().querySelector("[data-act=undo-putt]")?.addEventListener("click", () => undoLastPutt());
   app().querySelector("[data-act=set-pin]")?.addEventListener("click", () => setPinAtPlayer());
   app().querySelector("[data-act=putt-minus]")?.addEventListener("click", () => undoLastPutt());
   app().querySelector("[data-act=putt-plus]")?.addEventListener("click", () => addManualPutt());
@@ -4560,30 +4514,119 @@ function drillBodyHtml(a: RoundAnalytics): string {
 function fairwayPlotHtml(f: RoundAnalytics["fwy"], expanded = false): string {
   const scale = fairwayScale(f.dots.map((dot) => dot.yards));
   const layout = fairwayMissLayout(f.dots.filter((dot) => dot.side !== "fairway").map((dot) => dot.yardsOff));
-  const yFor = (yards: number) => fairwayPlotY(yards, scale.maxYards);
+  const yFor = (yards: number) => fairwayPlotY(yards, scale.maxYards, 28, 332);
   const font = expanded ? 13 : 11;
-  const arcs = scale.arcs.map((yards) => {
+  const fairwayLeft = layout.cx - layout.stripHalf;
+  const fairwayRight = layout.cx + layout.stripHalf;
+  const yardLabels = scale.arcs.map((yards) => {
     const y = yFor(yards);
-    return `<path d="M${(layout.cx - layout.stripHalf).toFixed(1)} ${y.toFixed(1)} Q${layout.cx} ${(y - 16).toFixed(1)} ${(layout.cx + layout.stripHalf).toFixed(1)} ${y.toFixed(1)}" fill="none" stroke="rgba(245,248,251,0.28)" stroke-width="1.2"/>
-      <text x="${(layout.cx - layout.stripHalf - 6).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="end" fill="#E8FFF8" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="${font}" font-weight="800">${yards}</text>`;
+    return { yards, y, x: fairwayLeft + 6 };
+  }).filter((label) => label.y >= 40 && label.y <= 318);
+  const yardText = (x: number, y: number, anchor: "start" | "end", yards: number) =>
+    `<text class="yard-label" x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" fill="#E8FFF8" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="${font}" font-weight="800">${yards}</text>`;
+  const arcs = yardLabels.map((label) => {
+    return `<path d="M${fairwayLeft.toFixed(1)} ${label.y.toFixed(1)} Q${layout.cx} ${(label.y - 16).toFixed(1)} ${fairwayRight.toFixed(1)} ${label.y.toFixed(1)}" fill="none" stroke="rgba(245,248,251,0.28)" stroke-width="1.2"/>
+      ${yardText(label.x, label.y, "start", label.yards)}`;
   }).join("");
-  const scaleMarks = [10, layout.maxOff >= 25 ? 25 : 0].filter((n) => n > 0 && n <= layout.maxOff);
-  const guides = scaleMarks.map((yards) => {
-    const left = layout.cx - layout.stripHalf - yards * layout.offPx;
-    const right = layout.cx + layout.stripHalf + yards * layout.offPx;
-    return `<line x1="${left.toFixed(1)}" y1="28" x2="${left.toFixed(1)}" y2="332" stroke="rgba(245,248,251,0.16)" stroke-width="1"/>
-      <line x1="${right.toFixed(1)}" y1="28" x2="${right.toFixed(1)}" y2="332" stroke="rgba(245,248,251,0.16)" stroke-width="1"/>
-      <text x="${Math.max(26, left - 2).toFixed(1)}" y="24" text-anchor="end" fill="#F5B73B" font-size="${font}" font-weight="800">${yards}y</text>
-      <text x="${Math.min(374, right + 2).toFixed(1)}" y="24" text-anchor="start" fill="#FB7185" font-size="${font}" font-weight="800">${yards}y</text>`;
+  const missFont = expanded ? 12 : 10;
+  const guideMarks = fairwayMissMarks(layout.maxOff).map((yards) => ({
+    yards,
+    left: layout.cx - layout.stripHalf - yards * layout.offPx,
+    right: layout.cx + layout.stripHalf + yards * layout.offPx,
+  }));
+  const guides = guideMarks.map((mark) => {
+    const labelY = 352;
+    return `<line x1="${mark.left.toFixed(1)}" y1="28" x2="${mark.left.toFixed(1)}" y2="332" stroke="rgba(245,248,251,0.16)" stroke-width="1"/>
+      <line x1="${mark.right.toFixed(1)}" y1="28" x2="${mark.right.toFixed(1)}" y2="332" stroke="rgba(245,248,251,0.16)" stroke-width="1"/>
+      <text class="miss-label" x="${mark.left.toFixed(1)}" y="${labelY}" text-anchor="middle" fill="#F5B73B" font-size="${missFont}" font-weight="800">${mark.yards}</text>
+      <text class="miss-label" x="${mark.right.toFixed(1)}" y="${labelY}" text-anchor="middle" fill="#FB7185" font-size="${missFont}" font-weight="800">${mark.yards}</text>`;
   }).join("");
   const placed = spreadFairwayDots(f.dots, layout, yFor, { minSep: expanded ? 22 : 15, labelGap: expanded ? 0 : 7 });
+  const holeLabels = placed.map((mark, index) => {
+    const side = f.dots[index]?.side ?? "fairway";
+    let x = mark.labelX;
+    if (side === "left") x = Math.max(18, Math.min(fairwayLeft - 8, x));
+    else if (side === "right") x = Math.min(382, Math.max(fairwayRight + 8, x));
+    else x = Math.max(fairwayLeft + 48, Math.min(fairwayRight - 12, x));
+    return { x, y: mark.labelY };
+  });
+  const yardMarks = [
+    ...yardLabels.map((yard) => ({ x: yard.x + 12, y: yard.y + 4 })),
+    ...guideMarks.flatMap((mark) => [{ x: mark.left, y: 352 }, { x: mark.right, y: 352 }]),
+  ];
+  const clampHoleLabel = (label: { x: number; y: number }, side: string) => {
+    if (side === "left") label.x = Math.max(18, Math.min(fairwayLeft - 8, label.x));
+    else if (side === "right") label.x = Math.min(382, Math.max(fairwayRight + 8, label.x));
+    else label.x = Math.max(fairwayLeft + 48, Math.min(fairwayRight - 12, label.x));
+    label.y = Math.max(36, Math.min(328, label.y));
+  };
+  const labelClear = (label: { x: number; y: number }, index: number) => {
+    const text = `H${f.dots[index]?.hole ?? ""}`;
+    const halfW = text.length > 2 ? 10 : 8;
+    const box = { x: label.x - halfW, y: label.y - 11, w: halfW * 2, h: 13 };
+    const hits = (other: { x: number; y: number; w: number; h: number }) =>
+      box.x < other.x + other.w + 2 && box.x + box.w + 2 > other.x && box.y < other.y + other.h + 2 && box.y + box.h + 2 > other.y;
+    if (yardMarks.some((yard) => hits({ x: yard.x - 10, y: yard.y - 10, w: 20, h: 12 }))) return false;
+    if (holeLabels.some((other, otherIndex) => {
+      if (otherIndex === index) return false;
+      const otherText = `H${f.dots[otherIndex]?.hole ?? ""}`;
+      const otherHalf = otherText.length > 2 ? 10 : 8;
+      return hits({ x: other.x - otherHalf, y: other.y - 11, w: otherHalf * 2, h: 13 });
+    })) return false;
+    return placed.every((mark) => !hits({ x: mark.x - 6, y: mark.y - 6, w: 12, h: 12 }));
+  };
+  for (let pass = 0; pass < 24; pass++) {
+    for (let i = 0; i < holeLabels.length; i++) {
+      const label = holeLabels[i];
+      const side = f.dots[i]?.side ?? "fairway";
+      const origin = placed[i];
+      if (!labelClear(label, i)) {
+        const candidates = [
+          { x: origin.x, y: origin.y - 18 },
+          { x: origin.x, y: origin.y + 20 },
+          { x: origin.x - 16, y: origin.y - 16 },
+          { x: origin.x + 16, y: origin.y - 16 },
+          { x: origin.x - 16, y: origin.y + 18 },
+          { x: origin.x + 16, y: origin.y + 18 },
+          { x: origin.x, y: origin.y - 30 },
+          { x: origin.x, y: origin.y + 32 },
+          { x: label.x, y: label.y - 16 },
+          { x: label.x, y: label.y + 16 },
+          { x: label.x - 14, y: label.y },
+          { x: label.x + 14, y: label.y },
+        ];
+        const open = candidates.map((candidate) => {
+          const next = { ...candidate };
+          clampHoleLabel(next, side);
+          return next;
+        }).find((candidate) => labelClear(candidate, i));
+        if (open) {
+          label.x = open.x;
+          label.y = open.y;
+        } else {
+          label.y += label.y >= origin.y ? 10 : -10;
+        }
+      }
+      clampHoleLabel(label, side);
+    }
+  }
   const dots = f.dots.map((dot, index) => {
     const mark = placed[index];
     const fill = dot.side === "fairway" ? "#2DD4BF" : dot.side === "left" ? "#F5B73B" : "#FB7185";
-    const tag = expanded ? "" : `<text class="plot-dot" data-plot="fwy" data-dot="${index}" x="${mark.labelX.toFixed(1)}" y="${mark.labelY.toFixed(1)}" text-anchor="${mark.anchor}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="9" font-weight="800">H${dot.hole}</text>`;
-    return `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${mark.x.toFixed(1)}" cy="${mark.y.toFixed(1)}" r="${expanded ? 6.5 : 5.2}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
+    const labelX = holeLabels[index].x;
+    const labelY = holeLabels[index].y;
+    const tag = expanded ? "" : `<text class="plot-dot" data-plot="fwy" data-dot="${index}" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${mark.anchor}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="9" font-weight="800">H${dot.hole}</text>`;
+    const overlap = dot.side === "fairway" ? 0 : placed.reduce((count, other, otherIndex) => {
+      if (otherIndex >= index || f.dots[otherIndex]?.side !== dot.side) return count;
+      return Math.hypot(mark.x - other.x, mark.y - other.y) < 12 ? count + 1 : count;
+    }, 0);
+    const radius = (expanded ? 6.5 : 5.2) + overlap * 2.4;
+    const circle = overlap
+      ? `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${mark.x.toFixed(1)}" cy="${mark.y.toFixed(1)}" r="${radius.toFixed(1)}" fill="none" stroke="${fill}" stroke-width="2.2"/>`
+      : `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${mark.x.toFixed(1)}" cy="${mark.y.toFixed(1)}" r="${expanded ? 6.5 : 5.2}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>`;
+    return `${circle}${tag}`;
   }).join("");
-  return `<svg class="fwy-plot" viewBox="0 0 400 360" style="--plot-aspect: 1.1111" role="img" aria-label="Fairway dispersion">
+  return `<svg class="fwy-plot" viewBox="0 0 400 366" style="--plot-aspect: 1.0929" role="img" aria-label="Fairway dispersion">
     <rect x="4" y="16" width="392" height="328" rx="22" fill="#102016"/>
     <path d="M4 16 H${(layout.cx - layout.stripHalf).toFixed(1)} V344 H4 Z" fill="#1a3324"/>
     <path d="M${(layout.cx + layout.stripHalf).toFixed(1)} 16 H396 V344 H${(layout.cx + layout.stripHalf).toFixed(1)} Z" fill="#1a3324"/>
@@ -5545,7 +5588,10 @@ function importHashBook(): void {
   if (!location.hash.includes("yb=")) return;
   const imported = importSharedBook(location.hash, books);
   if (!imported) return;
-  if (!courses.some((courseItem) => courseItem.id === imported.courseId)) return;
+  if (!courses.some((courseItem) => courseItem.id === imported.courseId)) {
+    toast("That yardage book is for a course Talon doesn't have");
+    return;
+  }
   books.push(imported);
   saveBooks(books);
   history.replaceState(null, "", `${location.pathname}${location.search}`);
@@ -5588,7 +5634,6 @@ function openShotSheet(): void {
   shotSheet = true;
   shotWaitMap = false;
   planOpen = false;
-  roundMenu = false;
   const gpsReady = !liveGpsActive() || liveFixUsable();
   shotDraft = emptyDraft(gpsReady ? "gps" : "map");
   render();
@@ -5734,15 +5779,12 @@ function holeScoreSheetHtml(): string {
     </section>`;
 }
 
-function bookSwitchHtml(): string {
-  const courseBooks = booksForCourse(books, active?.courseId ?? prefs.courseId);
-  return `<div class="sheet-scrim" data-act="close-books"></div>
-    <section class="round-menu" role="dialog" aria-label="Yardage Book">
-      <div class="sheet-head"><button class="sheet-done" data-act="close-books">✕ Done</button><div class="sheet-title"><strong>Yardage Book</strong></div></div>
-      <button class="book-row ${active?.bookId == null ? "on" : ""}" data-round-book="none"><span><strong>No Yardage Book</strong></span></button>
-      ${courseBooks.map((book) => `<button class="book-row ${active?.bookId === book.id ? "on" : ""}" data-round-book="${esc(book.id)}"><span><strong>${esc(book.name)}</strong><small>${pinCount(book)} pins</small></span></button>`).join("")}
-      <button class="menu-action" data-act="manage-books">Manage Yardage Books<span aria-hidden="true">›</span></button>
-    </section>`;
+function openBookList(from: "setup" | "round"): void {
+  booksFrom = from;
+  newBookDraft = null;
+  scoutImportOpen = false;
+  screen = "books";
+  render();
 }
 
 function bindHoleScore(): void {
@@ -5807,21 +5849,6 @@ function trackedStrokeTotal(hs: HoleScore): number {
   return hs.shots.filter((shot) => !shot.putt).length + hs.putts + hs.shots.reduce((sum, shot) => sum + (shot.penalty ?? 0), 0);
 }
 
-function bindBookSwitch(): void {
-  app().querySelector("[data-act=close-books]")?.addEventListener("click", () => { bookSwitchOpen = false; render(); });
-  app().querySelectorAll<HTMLElement>("[data-round-book]").forEach((el) => el.addEventListener("click", () => {
-    if (!active) return;
-    active.bookId = el.dataset.roundBook === "none" ? null : el.dataset.roundBook || null;
-    bookSwitchOpen = false;
-    persist();
-    render();
-  }));
-  app().querySelector("[data-act=manage-books]")?.addEventListener("click", () => {
-    bookSwitchOpen = false;
-    screen = "books";
-    render();
-  });
-}
 
 function bagButtons(options: { id: string; name: string }[], current: string, attr: "data-bag" | "data-start-profile"): string {
   const many = options.length >= 4 ? " many" : "";
@@ -5870,70 +5897,13 @@ function bindPlanDrawer(): void {
   });
   app().querySelector(".plan-sheet [data-act=round-menu]")?.addEventListener("click", () => {
     planOpen = false;
-    roundMenu = true;
+    roundSheet = true;
     render();
   });
   app().querySelector("[data-act=profiles]")?.addEventListener("click", () => {
     screen = "profiles";
     render();
   });
-}
-
-function roundMenuHtml(): string {
-  if (!active) return "";
-  const rel = formatRel(scoreToPar(active));
-  const thru = holesThru(active);
-  const hole = active.holes[active.currentHole - 1];
-  return `<div class="sheet-scrim" data-act="close-menu"></div>
-    <section class="round-menu" role="dialog" aria-label="Round">
-      <div class="sheet-grab" aria-hidden="true"><i></i></div>
-      <div class="sheet-head">
-        <button class="sheet-done" data-act="close-menu" aria-label="Close">✕ Done</button>
-        <div class="sheet-title">
-          <strong>Round</strong>
-          <span>Hole ${active.currentHole} · Par ${hole?.par ?? ""}</span>
-        </div>
-      </div>
-      <div class="sheet-kicker"><span>This round</span><span>Hole ${active.currentHole} of 18</span></div>
-      <div class="round-menu-card">
-        <button class="sheet-score" data-act="scorecard">
-          <span class="sheet-badge">${esc(rel)}</span>
-          <span class="sheet-score-copy">
-            <strong>Scorecard</strong>
-            <span>Thru ${thru} · View & edit holes</span>
-          </span>
-          <span class="sheet-chevron" aria-hidden="true">›</span>
-        </button>
-        <button class="menu-action" data-act="settings">Round Settings<span aria-hidden="true">›</span></button>
-        <button class="menu-action" data-act="switch-book">Switch / Manage Yardage Book<span aria-hidden="true">›</span></button>
-      </div>
-      <button class="menu-end" data-act="finish-round">End Round</button>
-    </section>`;
-}
-
-function bindRoundMenu(): void {
-  app().querySelectorAll("[data-act=close-menu]").forEach((el) => {
-    el.addEventListener("click", () => {
-      roundMenu = false;
-      render();
-    });
-  });
-  app().querySelector(".round-menu [data-act=scorecard]")?.addEventListener("click", () => {
-    roundMenu = false;
-    screen = "scorecard";
-    render();
-  });
-  app().querySelector(".round-menu [data-act=settings]")?.addEventListener("click", () => {
-    roundMenu = false;
-    roundSheet = true;
-    render();
-  });
-  app().querySelector(".round-menu [data-act=switch-book]")?.addEventListener("click", () => {
-    roundMenu = false;
-    bookSwitchOpen = true;
-    render();
-  });
-  app().querySelector(".round-menu [data-act=finish-round]")?.addEventListener("click", () => askFinishRound());
 }
 
 function holePins(hole: number): BookPin[] {
@@ -5991,17 +5961,25 @@ function paintMapOverlays(): void {
   const origin = pinOrigin();
   const width = host.clientWidth || 500;
   const height = host.clientHeight || 728;
-  const teeAt = screen === "scout" ? scoutTee() : player ?? teeSpot();
   const greenAt = screen === "scout" ? scoutHoleData().pin : currentPin();
-  const teeScreen = map.project(teeAt);
-  const greenScreen = map.project(greenAt);
   const obstacles = calloutObstacles(host);
   const keep = new Set(pins.map((pin) => pin.id));
   host.querySelectorAll<HTMLElement>(".book-pin").forEach((el) => {
     if (!keep.has(el.dataset.pinId || "")) el.remove();
   });
   const livePins = screen !== "scout";
-  for (const pin of pins) {
+  const projected = pins.map((pin) => {
+    const pt = map!.project(pin.at);
+    return { id: pin.id, x: pt.x, y: pt.y };
+  });
+  const sides = labelSides(projected, width);
+  const placedCards: ScreenBox[] = [];
+  const pinOrder = [...pins].sort((a, b) => {
+    const ay = projected.find((item) => item.id === a.id)?.y ?? 0;
+    const by = projected.find((item) => item.id === b.id)?.y ?? 0;
+    return ay - by || a.id.localeCompare(b.id);
+  });
+  for (const pin of pinOrder) {
     const pt = map.project(pin.at);
     const yards = pinYards(origin, pin.at);
     const selected = screen === "scout" && scoutEditId === pin.id;
@@ -6009,13 +5987,16 @@ function paintMapOverlays(): void {
     if (!el) {
       el = document.createElement("div");
       el.dataset.pinId = pin.id;
-      el.innerHTML = `<svg class="pin-leader" aria-hidden="true"><line x1="0" y1="0" /></svg>
-        <button class="dot" data-pin="${esc(pin.id)}"></button>
+      el.innerHTML = `<button class="dot" data-pin="${esc(pin.id)}"></button>
         <button class="chip" data-pin="${esc(pin.id)}"></button>`;
       host.appendChild(el);
       bindPinNode(el);
     }
     const toPin = Math.round(yardsBetween(pin.at, greenAt));
+    const liveClass = `book-pin ${pin.kind}${livePins ? " is-live" : ""}${selected ? " on" : ""}`;
+    el.className = liveClass;
+    el.style.left = `${pt.x}px`;
+    el.style.top = `${pt.y}px`;
     const dot = el.querySelector<HTMLElement>(".dot");
     const chip = el.querySelector<HTMLElement>(".chip");
     if (dot) dot.setAttribute("aria-label", pinChipLabel(pin.kind, yards, pin.note));
@@ -6025,33 +6006,32 @@ function paintMapOverlays(): void {
         : `<span class="pill">${yards}</span>`;
       if (chip.innerHTML !== html) chip.innerHTML = html;
     }
-    const pillW = Math.max(36, chip?.offsetWidth || 36);
-    const pillH = pin.kind === "layup" ? Math.max(36, chip?.offsetHeight || 36) : Math.max(24, chip?.offsetHeight || 24);
-    const place = placePinCallout({
+    const pill = chip?.querySelector<HTMLElement>(".pill");
+    const pillW = Math.max(28, pill?.offsetWidth || chip?.offsetWidth || 36);
+    const pillH = Math.max(18, pill?.offsetHeight || (pin.kind === "layup" ? 36 : 22));
+    const chipW = Math.max(pillW, chip?.offsetWidth || pillW);
+    const chipH = Math.max(pillH, chip?.offsetHeight || pillH);
+    const pinObstacles = pinOrder
+      .filter((other) => other.id !== pin.id)
+      .map((other) => {
+        const at = projected.find((item) => item.id === other.id);
+        return { x: (at?.x ?? 0) - 5, y: (at?.y ?? 0) - 5, w: 10, h: 10 };
+      });
+    const place = placePinCard({
       dotX: pt.x,
       dotY: pt.y,
-      teeX: teeScreen.x,
-      teeY: teeScreen.y,
-      greenX: greenScreen.x,
-      greenY: greenScreen.y,
       screenW: width,
       screenH: height,
       pillW,
       pillH,
-      obstacles,
+      side: sides[pin.id] ?? "right",
+      obstacles: [...obstacles, ...pinObstacles, ...placedCards],
+      gap: 10,
     });
-    obstacles.push({ x: place.pillX, y: place.pillY, w: pillW, h: pillH });
-    el.className = `book-pin ${pin.kind}${livePins ? " is-live" : ""}${selected ? " on" : ""}`;
-    el.style.left = `${pt.x}px`;
-    el.style.top = `${pt.y}px`;
-    const line = el.querySelector("line");
-    if (line) {
-      line.setAttribute("x2", String(Math.round(place.leaderX - pt.x)));
-      line.setAttribute("y2", String(Math.round(place.leaderY - pt.y)));
-    }
+    placedCards.push({ x: place.pillX, y: place.pillY, w: pillW, h: pillH });
     if (chip) {
-      chip.style.left = `${Math.round(place.pillX - pt.x)}px`;
-      chip.style.top = `${Math.round(place.pillY - pt.y)}px`;
+      chip.style.left = `${Math.round(place.pillX - pt.x - (chipW - pillW) / 2)}px`;
+      chip.style.top = `${Math.round(place.pillY - pt.y - (chipH - pillH) / 2)}px`;
     }
   }
   host.querySelector(".target-chip")?.remove();
@@ -6081,8 +6061,20 @@ function paintAimCard(host: HTMLElement, aim: LatLng, toGreen: number, toTarget:
   if (!map) return;
   const pt = map.project(aim);
   const card = ensureOverlay(host, ".aim-card", "aim-card");
-  const cardW = 198;
-  const cardH = 74;
+  const scoutCard = screen === "scout";
+  const greenLabel = formatYards(toGreen, settings.units);
+  const targetLabel = formatYards(toTarget, settings.units);
+  const aimPin = screen === "scout" ? scoutHoleData().pin : currentPin();
+  const showPlays = screen !== "scout" && !tournamentOn() && settings.playsLike && Boolean(wind);
+  const plays = showPlays && wind ? formatYards(playsLikeYards(toGreen, bearingDeg(aim, aimPin), wind.speedMph, wind.directionFromDeg), settings.units) : null;
+  const html = `<div class="aim-top"><span class="aim-k">TO PIN</span><strong>${greenLabel}</strong>${plays != null ? `<em>PLAYS ${plays}</em>` : ""}</div><i></i><div class="aim-bot"><span class="aim-k">TARGET</span><strong>${targetLabel}</strong></div>`;
+  if (card.innerHTML !== html) card.innerHTML = html;
+  const canvas = host.querySelector("canvas");
+  const dragging = canvas?.dataset.targetDrag === "1" || Boolean(map?.draggingTarget());
+  card.classList.toggle("scout-aim", scoutCard);
+  card.classList.toggle("dragging", scoutCard && dragging);
+  const cardW = scoutCard ? Math.max(72, card.offsetWidth || 72) : 198;
+  const cardH = scoutCard ? Math.max(44, card.offsetHeight || 44) : 74;
   const gap = 22;
   const width = host.clientWidth || 500;
   const height = host.clientHeight || 700;
@@ -6108,14 +6100,6 @@ function paintAimCard(host: HTMLElement, aim: LatLng, toGreen: number, toTarget:
   const picked = candidates.find(([x, y]) => !hits(x, y)) ?? candidates[0];
   card.style.left = `${Math.round(picked[0])}px`;
   card.style.top = `${Math.round(picked[1])}px`;
-  const greenLabel = formatYards(toGreen, settings.units);
-  const targetLabel = formatYards(toTarget, settings.units);
-  const aimPin = screen === "scout" ? scoutHoleData().pin : currentPin();
-  const showPlays = !tournamentOn() && settings.playsLike && Boolean(wind);
-  const plays = showPlays && wind ? formatYards(playsLikeYards(toGreen, bearingDeg(aim, aimPin), wind.speedMph, wind.directionFromDeg), settings.units) : null;
-  const html = `<div class="aim-top"><span class="aim-k">TO PIN</span><strong>${greenLabel}</strong>${plays != null ? `<em>PLAYS ${plays}</em>` : ""}</div><i></i><div class="aim-bot"><span class="aim-k">TARGET</span><strong>${targetLabel}</strong></div>`;
-  if (card.innerHTML !== html) card.innerHTML = html;
-  const canvas = host.querySelector("canvas");
   host.classList.toggle("pins-dim", canvas?.dataset.targetDrag === "1");
 }
 
@@ -6209,25 +6193,86 @@ function startPinDrag(event: PointerEvent, id: string): void {
 }
 
 
+function courseLabel(courseId: string): string {
+  return courses.find((course) => course.id === courseId)?.displayName ?? courseId;
+}
+
 function renderBooks(): void {
-  const courseBooks = booksForCourse(books, prefs.courseId);
+  const ordered = [...books].sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
+  const roundCourse = booksFrom === "round" ? active?.courseId ?? prefs.courseId : null;
   app().innerHTML = `
-    <main class="screen books-screen">
+    <main class="screen scroll books-screen">
       <header class="topbar">
         <button class="icon-btn" data-act="books-back" aria-label="Back">‹</button>
-        <h1>Yardage Books</h1>
+        <h1>Yardage Book</h1>
         <span style="width:44px"></span>
       </header>
+      <button class="setup-book new-book" data-act="new-book">+ New Yardage Book</button>
+      <button class="setup-book" data-act="import-book">Import Book</button>
+      ${scoutImportOpen ? `<textarea data-import-text placeholder="Paste a shared book"></textarea><button class="setup-book" data-act="import-paste">Import Pasted Book</button>` : ""}
+      <input id="book-file" type="file" accept="application/json,.json" hidden />
+      ${booksFrom === "round" ? `<button class="book-manage-row book-pick ${active?.bookId == null ? "on" : ""}" data-round-book="none"><span><strong>No Yardage Book</strong><small>Play this round without pins or hole notes</small></span></button>` : ""}
       <div class="books-list">
-        ${courseBooks.length ? courseBooks.map((book) => `
-          <div class="book-manage-row">
-            <span><strong>${esc(book.name)}</strong><small>${holesCovered(book)} holes · ${pinCount(book)} pins${book.shared ? " · Shared" : ""}</small></span>
+        ${ordered.length ? ordered.map((book) => {
+          const selectable = !roundCourse || book.courseId === roundCourse;
+          const on = booksFrom === "round" && active?.bookId === book.id;
+          return `<div class="book-manage-row ${on ? "on" : ""}">
+            <button class="book-open" data-open-book="${esc(book.id)}" ${selectable ? "" : "disabled"}>
+              <strong>${esc(book.name)}</strong>
+              <small>${esc(courseLabel(book.courseId))} · ${holesCovered(book)} holes · ${pinCount(book)} pins${book.shared ? " · Shared" : ""}</small>
+            </button>
             <button class="book-delete" data-delete-book="${esc(book.id)}">Delete</button>
-          </div>`).join("") : `<p class="note">No yardage books on this course.</p>`}
+          </div>`;
+        }).join("") : `<p class="note">No yardage books yet.</p>`}
       </div>
+      ${newBookDraft ? newBookPopupHtml() : ""}
     </main>`;
   app().querySelector("[data-act=books-back]")?.addEventListener("click", () => {
-    screen = "setup";
+    newBookDraft = null;
+    scoutImportOpen = false;
+    if (booksFrom === "round" && active && !active.finishedAt) screen = "hole";
+    else screen = "setup";
+    render();
+  });
+  app().querySelector("[data-act=new-book]")?.addEventListener("click", () => {
+    newBookDraft = { courseId: booksFrom === "round" ? active?.courseId ?? prefs.courseId : prefs.courseId, name: "" };
+    render();
+  });
+  app().querySelector("[data-act=import-book]")?.addEventListener("click", () => {
+    scoutImportOpen = true;
+    render();
+  });
+  app().querySelector("[data-act=import-paste]")?.addEventListener("click", () => {
+    const pasted = app().querySelector<HTMLTextAreaElement>("[data-import-text]")?.value.trim();
+    if (pasted) importBookText(pasted);
+    else document.getElementById("book-file")?.click();
+  });
+  app().querySelector<HTMLInputElement>("#book-file")?.addEventListener("change", (event) => {
+    const file = (event.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    void file.text().then((text) => importBookText(text));
+  });
+  app().querySelectorAll<HTMLElement>("[data-open-book]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.openBook;
+      const book = books.find((item) => item.id === id);
+      if (!book) return;
+      if (booksFrom === "round" && active) {
+        if (book.courseId !== active.courseId) return;
+        active.bookId = book.id;
+        persist();
+        screen = "hole";
+        render();
+        return;
+      }
+      openScoutBook(book.id);
+    });
+  });
+  app().querySelector("[data-round-book=none]")?.addEventListener("click", () => {
+    if (!active) return;
+    active.bookId = null;
+    persist();
+    screen = "hole";
     render();
   });
   app().querySelectorAll<HTMLElement>("[data-delete-book]").forEach((el) => {
@@ -6243,6 +6288,66 @@ function renderBooks(): void {
       });
     });
   });
+  bindNewBookPopup();
+}
+
+function newBookPopupHtml(): string {
+  if (!newBookDraft) return "";
+  return `<div class="book-popup">
+    <div class="confirm-card" role="dialog" aria-modal="true" aria-label="New Yardage Book">
+      <strong>New Yardage Book</strong>
+      <p>Choose the course, then name the yardage book.</p>
+      <div class="book-course-picks" role="group" aria-label="Course">
+        ${courses.map((course) => `<button type="button" class="${newBookDraft?.courseId === course.id ? "on" : ""}" data-new-course="${esc(course.id)}">${esc(course.displayName)}</button>`).join("")}
+      </div>
+      <input class="plan-input" data-new-book-name maxlength="48" placeholder="Yardage book name" value="${esc(newBookDraft.name)}" />
+      <div class="confirm-actions">
+        <button type="button" class="confirm-cancel" data-act="cancel-new-book">Cancel</button>
+        <button type="button" class="confirm-go go" data-act="create-book">Create</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function bindNewBookPopup(): void {
+  if (!newBookDraft) return;
+  app().querySelectorAll<HTMLElement>("[data-new-course]").forEach((el) => {
+    el.addEventListener("click", () => {
+      if (!newBookDraft) return;
+      const name = app().querySelector<HTMLInputElement>("[data-new-book-name]")?.value ?? newBookDraft.name;
+      newBookDraft = { courseId: el.dataset.newCourse || newBookDraft.courseId, name };
+      render();
+    });
+  });
+  app().querySelector<HTMLInputElement>("[data-new-book-name]")?.addEventListener("input", (event) => {
+    if (!newBookDraft) return;
+    newBookDraft.name = (event.target as HTMLInputElement).value;
+  });
+  app().querySelector("[data-act=cancel-new-book]")?.addEventListener("click", () => {
+    newBookDraft = null;
+    render();
+  });
+  app().querySelector("[data-act=create-book]")?.addEventListener("click", () => {
+    if (!newBookDraft) return;
+    const name = (app().querySelector<HTMLInputElement>("[data-new-book-name]")?.value ?? newBookDraft.name).trim();
+    if (!name) {
+      toast("Name this yardage book");
+      return;
+    }
+    const book = createBook(newBookDraft.courseId, name, books);
+    books.push(book);
+    newBookDraft = null;
+    persist();
+    if (booksFrom === "round" && active && book.courseId === active.courseId) {
+      active.bookId = book.id;
+      persist();
+      screen = "hole";
+      render();
+      return;
+    }
+    openScoutBook(book.id);
+  });
+  app().querySelector<HTMLInputElement>("[data-new-book-name]")?.focus();
 }
 
 function deleteYardageBook(id: string): void {
@@ -6263,7 +6368,7 @@ function deleteYardageBook(id: string): void {
 function renderStartSheet(): void {
   const c = getCourse(courses, prefs.courseId);
   const t = getTee(c, prefs.teeId);
-  const courseBooks = booksForCourse(books, c.id);
+  const courseBooks = booksForCourse(books, c.id).sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
   const profileButtons = [{ id: "default", name: "Default" }, ...profiles.map((profile) => ({ id: profile.id, name: profile.name }))];
   app().innerHTML = `
     <main class="start-screen">
@@ -6347,7 +6452,8 @@ function renderStartSheet(): void {
   });
   app().querySelector("[data-act=confirm-start]")?.addEventListener("click", () => requestStartRound());
   app().querySelector("[data-act=load-sample]")?.addEventListener("click", () => loadSampleBook(false));
-  app().querySelector("[data-act=yardage-book]")?.addEventListener("click", () => openScout());
+  app().querySelector("[data-act=yardage-book]")?.addEventListener("click", () => openBookList("setup"));
+  app().querySelector(".book-row.on")?.scrollIntoView({ block: "nearest" });
   app().querySelector("[data-act=profiles]")?.addEventListener("click", () => {
     screen = "profiles";
     render();
@@ -6362,24 +6468,23 @@ function rememberScoutBook(book: YardageBook, push: boolean): void {
   persist();
 }
 
-function scoutBookToOpen(): YardageBook | undefined {
-  const remembered = startPrefs[prefs.courseId]?.bookId;
-  const explicitNone = startBookId === null && remembered === null;
-  if (explicitNone) return undefined;
-  const fromStart = startBookId
-    ? books.find((item) => item.id === startBookId && item.courseId === prefs.courseId)
-    : undefined;
-  if (fromStart) return fromStart;
-  return remembered
-    ? books.find((item) => item.id === remembered && item.courseId === prefs.courseId)
-    : undefined;
+function openScout(): void {
+  openBookList("setup");
 }
 
-
-function openScout(): void {
-  const existing = scoutBookToOpen();
-  if (existing) rememberScoutBook(existing, false);
-  else rememberScoutBook(createBook(prefs.courseId, "My Yardage Book", books), true);
+function openScoutBook(id: string): void {
+  const book = books.find((item) => item.id === id);
+  if (!book) return;
+  if (!courses.some((courseItem) => courseItem.id === book.courseId)) {
+    toast("That yardage book is for a course Talon doesn't have");
+    return;
+  }
+  prefs.courseId = book.courseId;
+  prefs.teeId = getCourse(courses, book.courseId).teeSets.some((tee) => tee.id === prefs.teeId)
+    ? prefs.teeId
+    : getCourse(courses, book.courseId).teeSets[1]?.id ?? getCourse(courses, book.courseId).teeSets[0].id;
+  book.updatedAt = Date.now();
+  rememberScoutBook(book, false);
   scoutHole = 1;
   scoutTool = "pin";
   scoutKind = "carry";
@@ -6489,7 +6594,6 @@ function scoutComposerHtml(): string {
 
 function scoutGearHtml(): string {
   const book = activeBook();
-  const courseBooks = booksForCourse(books, prefs.courseId);
   const courseName = course().displayName;
   const row = (act: string, icon: string, title: string, sub = "", disabled = false) =>
     `<button class="gear-row" data-act="${act}"${disabled ? " disabled" : ""}><span class="gear-ico">${icon}</span><span class="gear-copy"><strong>${title}</strong>${sub ? `<small>${sub}</small>` : ""}</span><span class="gear-chev" aria-hidden="true">›</span></button>`;
@@ -6500,12 +6604,6 @@ function scoutGearHtml(): string {
         ${row("rename-book", GEAR_ICO.rename, "Rename Book", "", Boolean(book?.shared))}
         ${row("share-book", GEAR_ICO.share, "Share / Export Book", "Caddie link or JSON file")}
         ${row("dup-active", GEAR_ICO.dup, "Duplicate Book", "Create an editable copy")}
-      </div>
-      <div class="gear-card"><div class="lbl"><span>SWITCH OR ADD BOOK</span><small>${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} on this course</small></div>
-        ${courseBooks.map((item) => `<button class="gear-row ${book?.id === item.id ? "on" : ""}" data-open-book="${esc(item.id)}"><span class="gear-ico">${GEAR_ICO.book}</span><span class="gear-copy"><strong>${esc(item.name)}</strong><small>${holesCovered(item)} holes · ${pinCount(item)} pins</small></span>${book?.id === item.id ? `<span class="gear-active">✓ Active</span>` : `<span class="gear-chev" aria-hidden="true">›</span>`}</button>`).join("")}
-        ${row("import-book", GEAR_ICO.import, "Import Book")}
-        ${scoutImportOpen ? `<textarea data-import-text placeholder="Paste a shared book"></textarea><button class="gear-row" data-act="import-paste"><span class="gear-copy"><strong>Import Pasted Book</strong></span></button>` : ""}
-        <input id="book-file" type="file" accept="application/json,.json" hidden />
       </div>
       <div class="gear-card"><div class="lbl">SCOUT SETTINGS</div>
         ${row("pin-sheet", GEAR_ICO.sheet, "18-Hole Pin Sheet", "Optional · Tap to edit")}
@@ -6658,12 +6756,22 @@ function saveScoutPinAtTarget(): void {
 
 function bindScout(): void {
   app().querySelector("[data-act=exit-scout]")?.addEventListener("click", () => {
-    scoutImportOpen = false;
-    scoutComposer = null;
-    scoutGear = false;
-    scoutSheet = "auto";
-    screen = "setup";
-    render();
+    askConfirm({
+      title: "Are you sure?",
+      body: "Save this yardage book before leaving?",
+      action: "Save",
+      tone: "go",
+      onConfirm: () => {
+        const book = activeBook();
+        if (book) book.updatedAt = Date.now();
+        persist();
+        scoutImportOpen = false;
+        scoutComposer = null;
+        scoutGear = false;
+        scoutSheet = "auto";
+        openBookList(booksFrom === "round" ? "round" : "setup");
+      },
+    });
   });
   app().querySelectorAll<HTMLElement>("[data-scout-step]").forEach((el) => {
     el.addEventListener("click", () => goScoutHole(scoutHole + Number(el.dataset.scoutStep || 0)));
@@ -6743,6 +6851,7 @@ function bindScoutComposer(): void {
     const book = activeBook();
     if (!book || book.shared) return;
     book.name = (event.target as HTMLInputElement).value.trim() || book.name;
+    book.updatedAt = Date.now();
     persist();
   });
 }
@@ -6764,33 +6873,6 @@ function bindScoutGear(): void {
     if (book) void shareBook(book);
   });
   app().querySelector("[data-act=dup-active]")?.addEventListener("click", () => duplicateActiveBook());
-  app().querySelectorAll<HTMLElement>("[data-open-book]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const next = books.find((item) => item.id === el.dataset.openBook && item.courseId === prefs.courseId);
-      if (!next) return;
-      scoutBookId = next.id;
-      startBookId = next.id;
-      persist();
-      refreshScoutWork();
-      scoutEditId = null;
-      paintMapOverlays();
-      render();
-    });
-  });
-  app().querySelector("[data-act=import-book]")?.addEventListener("click", () => {
-    scoutImportOpen = true;
-    render();
-  });
-  app().querySelector("[data-act=import-paste]")?.addEventListener("click", () => {
-    const pasted = app().querySelector<HTMLTextAreaElement>("[data-import-text]")?.value.trim();
-    if (pasted) importBookText(pasted);
-    else document.getElementById("book-file")?.click();
-  });
-  app().querySelector<HTMLInputElement>("#book-file")?.addEventListener("change", (event) => {
-    const file = (event.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    void file.text().then((text) => importBookText(text));
-  });
   app().querySelector("[data-act=pin-sheet]")?.addEventListener("click", () => {
     scoutMenu = scoutMenu === "sheet" ? null : "sheet";
     render();
@@ -6837,23 +6919,31 @@ function duplicateActiveBook(): void {
   if (!book) return;
   const copy = duplicateBook(book, books);
   books.push(copy);
-  scoutBookId = copy.id;
   persist();
+  toast(`Duplicated ${copy.name}`);
   render();
 }
 
 function importBookText(text: string): void {
-  const imported = importSharedBook(text, books, prefs.courseId);
+  const imported = importSharedBook(text, books);
   if (!imported) {
     toast("Could not import that yardage book");
     return;
   }
+  if (!courses.some((courseItem) => courseItem.id === imported.courseId)) {
+    toast("That yardage book is for a course Talon doesn't have");
+    return;
+  }
   books.push(imported);
-  scoutBookId = imported.id;
-  persist();
   scoutImportOpen = false;
-  render();
+  persist();
   toast(`Imported ${imported.name}`);
+  if (screen === "books") {
+    render();
+    return;
+  }
+  scoutBookId = imported.id;
+  render();
 }
 
 async function shareBook(book: YardageBook): Promise<void> {

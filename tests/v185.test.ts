@@ -55,7 +55,7 @@ describe("Talon V1.8.5 map anchors", () => {
 });
 
 describe("Talon V1.8.5 pin callouts", () => {
-  it("offsets the pill to the side of the fairway the pin is on", () => {
+  it("parks the pill beside the pin on the fairway side", () => {
     const left = placePinCallout({
       dotX: 180,
       dotY: 300,
@@ -70,7 +70,8 @@ describe("Talon V1.8.5 pin callouts", () => {
     });
     assert.equal(centerlineSide(250, 620, 250, 80, 180, 300), "left");
     assert.equal(left.side, "left");
-    assert.ok(left.pillX + 96 < 180, "left pill stayed on the fairway");
+    assert.ok(left.pillX + 96 <= 180 - 6, "left pill stayed beside the pin");
+    assert.ok(180 - (left.pillX + 96) <= 16, "left pill stayed next to the pin");
     const right = placePinCallout({
       dotX: 330,
       dotY: 300,
@@ -84,10 +85,11 @@ describe("Talon V1.8.5 pin callouts", () => {
       pillH: 44,
     });
     assert.equal(right.side, "right");
-    assert.ok(right.pillX > 330, "right pill stayed on the fairway");
+    assert.ok(right.pillX >= 330 + 6, "right pill stayed beside the pin");
+    assert.ok(right.pillX - 330 <= 16, "right pill stayed next to the pin");
   });
 
-  it("slides a pill out of the Duo capsule and the left yardage card", () => {
+  it("flips a pill off the Duo capsule and the left yardage card", () => {
     const duo = placePinCallout({
       dotX: 430,
       dotY: 90,
@@ -133,26 +135,28 @@ describe("Talon V1.8.5 scout books and round menu", () => {
     assert.doesNotMatch(app, /data-act="new-scout-book">\+ New/);
     const open = app.match(/function openScout\(\): void \{[\s\S]*?\n\}/);
     assert.ok(open);
-    assert.match(open[0], /scoutBookToOpen\(\)/);
-    assert.doesNotMatch(open[0], /booksForCourse\(books, prefs\.courseId\)\[0\]/);
-    assert.match(app, /startBookId === null && remembered === null/);
+    assert.match(open[0], /openBookList\("setup"\)/);
+    assert.doesNotMatch(app, /booksForCourse\(books, prefs\.courseId\)\[0\]/);
+    assert.match(app, /\+ New Yardage Book/);
   });
 
-  it("lists course books in the scout gear sheet and imports without overwriting", () => {
+  it("keeps scout gear on the active book and imports without overwriting", () => {
     const books = app.match(/function scoutGearHtml\(\): string \{[\s\S]*?\n\}/);
     assert.ok(books);
     assert.match(books[0], /Share \/ Export Book/);
-    assert.match(books[0], /Import Book/);
+    assert.doesNotMatch(books[0], /Import Book/);
+    assert.doesNotMatch(books[0], /SWITCH OR ADD BOOK/);
     assert.doesNotMatch(books[0], /\+ New Book/);
-    assert.match(app, /item\.courseId === prefs\.courseId/);
+    assert.match(app, /function importBookText\(text: string\): void \{[\s\S]*books\.push\(imported\)/);
   });
 
   it("restores the gear and the styled round menu", () => {
     assert.match(app, /class="live-gear caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">\$\{GEAR\}/);
-    assert.match(app, /class="round-menu-card"/);
-    assert.match(app, /class="menu-end" data-act="finish-round">End Round/);
+    assert.match(app, /<strong>Round Settings<\/strong>/);
+    assert.match(app, /data-act="finish-round"/);
     assert.match(app, /Switch \/ Manage Yardage Book/);
     assert.doesNotMatch(app, /Switch to Caddie HUD/);
+    assert.doesNotMatch(app, />End Round</);
     assert.match(css, /\.round-menu \.menu-end/);
     assert.match(css, /#e11d48/);
     assert.doesNotMatch(app, /class="menu-row" data-act="finish-round"/);
@@ -216,11 +220,10 @@ describe("Talon V1.8.5 scout review fixes", () => {
   const app = readFileSync("src/app.ts", "utf8");
   const map = readFileSync("src/map/holeMap.ts", "utf8");
 
-  it("refuses a yardage book from another course", () => {
-    const fn = app.slice(app.indexOf("function scoutBookToOpen"), app.indexOf("function startFreshScoutBook"));
-    assert.match(fn, /item\.id === startBookId && item\.courseId === prefs\.courseId/);
-    assert.match(fn, /item\.id === remembered && item\.courseId === prefs\.courseId/);
-    assert.doesNotMatch(fn, /books\.find\(\(item\) => item\.id === id\)/);
+  it("opens a yardage book on that book's own course", () => {
+    const fn = app.slice(app.indexOf("function openScoutBook"), app.indexOf("function scoutHoleData"));
+    assert.match(fn, /prefs\.courseId = book\.courseId/);
+    assert.match(fn, /rememberScoutBook\(book, false\)/);
   });
 
   it("closes the paste box only after a successful import", () => {
@@ -228,7 +231,7 @@ describe("Talon V1.8.5 scout review fixes", () => {
     const failure = fn.slice(0, fn.indexOf("books.push"));
     assert.match(failure, /if \(!imported\)/);
     assert.doesNotMatch(failure, /scoutImportOpen = false/);
-    assert.match(fn, /scoutImportOpen = false;\s*render\(\)/);
+    assert.match(fn, /scoutImportOpen = false;[\s\S]*render\(\)/);
     assert.doesNotMatch(app, /importBookText\(pasted\);\s*scoutImportOpen = false/);
   });
 
@@ -243,7 +246,7 @@ describe("Talon V1.8.5 scout review fixes", () => {
 
 describe("Talon V1.8.5 shell", () => {
   it("bumps the service worker shell cache to v18", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v21/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v21/);
   });
 });

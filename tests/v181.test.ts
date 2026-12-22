@@ -70,9 +70,9 @@ describe("Talon V1.8.1 scout and review backlog", () => {
     assert.match(app, /querySelector<HTMLElement>\(`\.book-pin\[data-pin-id=/);
     assert.match(app, /insertSwingBeforePutts\(hs\.shots, shot\)/);
     assert.match(app, /\+ Track Shot/);
-    assert.match(app, /function finishRound\(\): void \{[\s\S]*roundMenu = false;[\s\S]*shotSheet = false;[\s\S]*shotWaitMap = false;[\s\S]*planOpen = false;[\s\S]*undoShot = null;/);
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
+    assert.match(app, /function finishRound\(\): void \{[\s\S]*shotSheet = false;[\s\S]*shotWaitMap = false;[\s\S]*planOpen = false;[\s\S]*undoShot = null;/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v21/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v21/);
     assert.match(readFileSync("src/keyboard.ts", "utf8"), /visualViewport/);
     assert.match(readFileSync("src/styles.css", "utf8"), /--kb-inset/);
   });

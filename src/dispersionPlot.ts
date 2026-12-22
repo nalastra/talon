@@ -6,7 +6,8 @@ export interface FairwayScale {
 export function fairwayScale(driveYards: number[]): FairwayScale {
   const longest = driveYards.length ? Math.max(...driveYards) : 200;
   const maxYards = Math.max(180, Math.ceil((longest + 24) / 10) * 10);
-  const step = maxYards <= 240 ? 25 : 50;
+  const plotSpan = 312;
+  const step = (plotSpan / maxYards) * 25 >= 18 ? 25 : 50;
   const arcs: number[] = [];
   for (let yards = step; yards < maxYards - 4; yards += step) arcs.push(yards);
   if (!arcs.length) arcs.push(Math.round(maxYards * 0.75));
@@ -73,13 +74,13 @@ export interface FairwayMissLayout {
   rightGuide: number;
 }
 
-/** Plot misses by yards off the fairway edge, with the fairway strip kept in the center. */
+/** Plot misses by yards off the fairway edge, with 40 yards at the outer edge of each miss area. */
 export function fairwayMissLayout(yardsOff: number[], width = 400): FairwayMissLayout {
-  const widest = yardsOff.length ? Math.max(8, ...yardsOff) : 20;
-  const maxOff = Math.max(10, Math.ceil((widest + 4) / 5) * 5);
+  void yardsOff;
+  const maxOff = 40;
   const cx = width / 2;
-  const stripHalf = 108;
-  const roughSpan = 72;
+  const stripHalf = 100;
+  const roughSpan = cx - stripHalf - 16;
   const offPx = roughSpan / maxOff;
   return {
     cx,
@@ -91,10 +92,19 @@ export function fairwayMissLayout(yardsOff: number[], width = 400): FairwayMissL
   };
 }
 
+/** Lateral miss marks stay at 10, 20, 30, and 40 yards. */
+export function fairwayMissMarks(maxOff: number): number[] {
+  const last = Math.min(40, Math.max(10, maxOff));
+  const marks: number[] = [];
+  for (let yards = 10; yards <= last; yards += 10) marks.push(yards);
+  return marks;
+}
+
 export function fairwayMissX(side: "left" | "fairway" | "right", yardsOff: number, layout: FairwayMissLayout, hitJitter = 0): number {
   if (side === "fairway") return layout.cx + Math.max(-layout.stripHalf + 8, Math.min(layout.stripHalf - 8, hitJitter));
-  const off = Math.max(1, yardsOff) * layout.offPx;
-  return side === "left" ? layout.cx - layout.stripHalf - off : layout.cx + layout.stripHalf + off;
+  const off = Math.min(layout.maxOff, Math.max(0, yardsOff)) * layout.offPx;
+  if (side === "left") return Math.max(14, layout.cx - layout.stripHalf - off);
+  return Math.min(386, layout.cx + layout.stripHalf + off);
 }
 
 export interface FairwaySpreadDot {
@@ -112,10 +122,17 @@ export interface FairwaySpreadMark {
   anchor: "start" | "middle" | "end";
 }
 
+/** Spread fairway hits across the strip. Yardage stays on the vertical axis. */
+export function fairwayLaneX(hole: number, layout: FairwayMissLayout): number {
+  const lane = Math.max(12, layout.stripHalf - 18);
+  const slot = ((Math.max(1, hole) * 53) % 97) / 96;
+  return layout.cx - lane + slot * lane * 2;
+}
+
 function fairwayLaneBounds(side: FairwaySpreadDot["side"], layout: FairwayMissLayout): { minX: number; maxX: number } {
-  if (side === "fairway") return { minX: layout.cx - layout.stripHalf + 10, maxX: layout.cx + layout.stripHalf - 10 };
-  if (side === "left") return { minX: 18, maxX: layout.cx - layout.stripHalf - 8 };
-  return { minX: layout.cx + layout.stripHalf + 8, maxX: 382 };
+  if (side === "fairway") return { minX: layout.cx - layout.stripHalf + 32, maxX: layout.cx + layout.stripHalf - 10 };
+  if (side === "left") return { minX: 14, maxX: layout.cx - layout.stripHalf - 6 };
+  return { minX: layout.cx + layout.stripHalf + 6, maxX: 386 };
 }
 
 function nearestFairwaySlot(
@@ -173,11 +190,11 @@ export function spreadFairwayDots(
     index,
     side: dot.side,
     hole: dot.hole,
-    x: fairwayMissX(dot.side, dot.yardsOff, layout, 0),
+    x: dot.side === "fairway" ? fairwayLaneX(dot.hole, layout) : fairwayMissX(dot.side, dot.yardsOff, layout, 0),
     y: yFor(dot.yards),
   }));
 
-  for (const side of ["fairway", "left", "right"] as const) {
+  for (const side of ["fairway"] as const) {
     const lane = marks.filter((mark) => mark.side === side);
     const bounds = fairwayLaneBounds(side, layout);
     const order = [...lane].sort((a, b) => a.y - b.y || a.hole - b.hole || a.index - b.index);
@@ -231,8 +248,15 @@ export function spreadFairwayDots(
       { x: item.mark.x - 20, y: item.mark.y + 22 },
     ];
     const clearOfDots = (point: { x: number; y: number }) => marks.every((mark) => Math.hypot(point.x - mark.x, point.y - mark.y) >= 18);
-    const clearOfLabels = (point: { x: number; y: number }) => placedLabels.every((other) => Math.abs(point.x - other.x) >= 18 || Math.abs(point.y - other.y) >= 12);
-    let chosen = candidates.find((candidate) => clearOfDots(candidate) && clearOfLabels(candidate)) ?? candidates[0];
+    const clearOfLabels = (point: { x: number; y: number }) => placedLabels.every((other) => Math.abs(point.x - other.x) >= 22 || Math.abs(point.y - other.y) >= 14);
+    const clear = candidates.filter((candidate) => clearOfDots(candidate) && clearOfLabels(candidate));
+    const chosen = clear[0] ?? candidates.slice().sort((a, b) => {
+      const score = (point: { x: number; y: number }) => placedLabels.reduce((worst, other) => {
+        const gap = Math.hypot(point.x - other.x, point.y - other.y);
+        return Math.min(worst, gap);
+      }, 99);
+      return score(b) - score(a);
+    })[0];
     labels[item.index] = chosen;
     placedLabels.push(chosen);
   }

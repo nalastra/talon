@@ -5,8 +5,8 @@ import { describe, it } from "node:test";
 describe("Talon V1.8.2 live mode and review fixes", () => {
   it("clears stale scout pins after creating, opening, or duplicating a book", () => {
     const app = readFileSync("src/app.ts", "utf8");
-    assert.match(app, /data-open-book[\s\S]*refreshScoutWork\(\);\s*scoutEditId = null;\s*paintMapOverlays\(\);/);
-    assert.match(app, /function duplicateActiveBook\(\): void \{[\s\S]*scoutBookId = copy\.id;/);
+    assert.match(app, /function openScoutBook\(id: string\): void \{[\s\S]*scoutEditId = null;/);
+    assert.match(app, /function duplicateActiveBook\(\): void \{[\s\S]*books\.push\(copy\);/);
   });
 
   it("keeps a capsule-safe round menu and fits long yardages", () => {
@@ -35,7 +35,7 @@ describe("Talon V1.8.2 live mode and review fixes", () => {
   });
 
   it("bumps the service worker shell cache to v15", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v21/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v21/);
   });
 });

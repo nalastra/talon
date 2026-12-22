@@ -116,7 +116,8 @@ export function labelSides(
       if (other.id === pin.id) continue;
       const near = Math.hypot(pin.x - other.x, pin.y - other.y) < 78;
       if (!near) continue;
-      side = pin.x >= other.x ? "right" : "left";
+      if (Math.abs(pin.x - other.x) < 1) side = pin.y <= other.y ? "right" : "left";
+      else side = pin.x > other.x ? "right" : "left";
     }
     if (side === "right" && pin.x + 14 + labelW > screenW - 8) side = "left";
     if (side === "left" && pin.x - 14 - labelW < 8) side = "right";
@@ -267,11 +268,11 @@ function validPin(pin: BookPin): boolean {
     && Number.isInteger(hole) && hole >= 1 && hole <= 18;
 }
 
-/** Import always creates a separate book and never mutates an existing one. */
-export function importSharedBook(raw: string, existing: YardageBook[], courseId?: string): YardageBook | null {
+/** Import always creates a separate book, keeps that book's own course, and never mutates an existing one. */
+export function importSharedBook(raw: string, existing: YardageBook[]): YardageBook | null {
   const payload = decodeShareText(raw);
   if (!payload) return null;
-  const targetCourse = courseId || payload.book.courseId;
+  const targetCourse = payload.book.courseId;
   const now = Date.now();
   const sharedName = payload.book.name.includes("Shared") ? payload.book.name : `${payload.book.name} · Shared`;
   return {

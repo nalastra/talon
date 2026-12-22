@@ -6,7 +6,9 @@ import { autoFairway, autoGir, emptyHoleCard, scoreBadge, syncHoleCard, trackedS
 import { clampPuttToPolygon, manualPuttSpot, nextManualPuttFeet, puttFeetFromPin } from "../src/puttPlace";
 import { holeStrokeTotal, roundStrokeTotal } from "../src/roundStats";
 import { yardsBetween } from "../src/geo";
-import { decodeShareText, emptyPlan, forgetBook, planFor, sharePayload, type YardageBook } from "../src/yardageBook";
+import { fairwayLaneX, fairwayMissLayout, fairwayMissMarks, fairwayMissX, spreadFairwayDots } from "../src/dispersionPlot";
+import { placePinCallout, placePinCard } from "../src/pinCallout";
+import { decodeShareText, emptyPlan, forgetBook, importSharedBook, labelSides, planFor, sharePayload, type YardageBook } from "../src/yardageBook";
 import type { CourseData, HoleData, HoleScore } from "../src/types";
 
 const pin = { lat: 38.0, lng: -121.3 };
@@ -104,7 +106,9 @@ describe("Talon V1.9 green view putts", () => {
     assert.match(app, /pinEdit: !viewOnly\(\)/);
     assert.match(app, /data-act="gps-putt"/);
     assert.match(app, /data-act="set-pin"/);
-    assert.match(app, /data-act="undo-putt"/);
+    assert.doesNotMatch(app, /data-act="undo-putt"/);
+    assert.match(app, /data-act="putt-minus"/);
+    assert.match(app, /data-act="putt-plus"/);
     assert.match(app, /function addManualPutt/);
     assert.match(app, /syncHoleCard\(active\.holes\[active\.currentHole - 1\]/);
     assert.doesNotMatch(app, /Save Putts/);
@@ -144,7 +148,7 @@ describe("Talon V1.9 hole score", () => {
 
   it("uses a penalties stepper and hides fairway on par 3s", () => {
     const app = readFileSync("src/app.ts", "utf8");
-    const sheet = app.slice(app.indexOf("function holeScoreSheetHtml"), app.indexOf("function bookSwitchHtml"));
+    const sheet = app.slice(app.indexOf("function holeScoreSheetHtml"), app.indexOf("function openBookList"));
     assert.match(sheet, /PENALTIES/);
     assert.match(sheet, /pen-minus/);
     assert.match(sheet, /pen-plus/);
@@ -164,13 +168,13 @@ describe("Talon V1.9 scout and rounds", () => {
     const app = readFileSync("src/app.ts", "utf8");
     const gear = app.slice(app.indexOf("function scoutGearHtml"), app.indexOf("function pinSheetHtml"));
     assert.match(gear, /Rename Book/);
-    assert.match(gear, /Import Book/);
+    assert.doesNotMatch(gear, /Import Book/);
     assert.match(gear, /18-Hole Pin Sheet/);
     assert.match(gear, /Caddie link or JSON file/);
     assert.match(gear, /Create an editable copy/);
     assert.match(gear, /Optional · Tap to edit/);
-    assert.match(gear, /✓ Active/);
-    assert.match(gear, /on this course/);
+    assert.doesNotMatch(gear, /SWITCH OR ADD BOOK/);
+    assert.doesNotMatch(gear, /data-open-book/);
     assert.match(gear, /pins`/);
     assert.match(gear, /Map Style/);
     assert.match(gear, /data-act="map-sat"/);
@@ -178,7 +182,9 @@ describe("Talon V1.9 scout and rounds", () => {
     assert.doesNotMatch(gear, /Map Style · Satellite/);
     assert.doesNotMatch(gear, /\+ New Book/);
     assert.doesNotMatch(app, />\+ New</);
-    assert.match(app, /item\.courseId === prefs\.courseId/);
+    const gearBind = app.slice(app.indexOf("function bindScoutGear"), app.indexOf("function duplicateActiveBook"));
+    assert.doesNotMatch(gearBind, /scoutBookId = next\.id/);
+    assert.doesNotMatch(gearBind, /data-open-book/);
     assert.match(app, /class="scout-composer"/);
     assert.match(app, /visualViewport|lockComposerViewport/);
     assert.match(readFileSync("src/keyboard.ts", "utf8"), /--vvh/);
@@ -190,8 +196,8 @@ describe("Talon V1.9 scout and rounds", () => {
     assert.doesNotMatch(app, /Replay Builder/);
     assert.doesNotMatch(app, /data-act="builder"/);
     assert.match(css, /\.rounds-screen \.rounds-head \{ min-height: 168px; \}/);
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v21/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v21/);
   });
 
   it("matches the approved live, drag, plan, and scout graphics", () => {
@@ -213,7 +219,7 @@ describe("Talon V1.9 scout and rounds", () => {
     assert.match(css, /\.hole-score-sheet \{[\s\S]*top: 166px;/);
     assert.match(app, /plan-group/);
     assert.match(app, /book-dot/);
-    assert.match(app, /on this course/);
+    assert.doesNotMatch(app, /SWITCH OR ADD BOOK/);
     assert.match(css, /\.book-line\.scout-bookname \{[\s\S]*background: transparent;/);
     assert.match(css, /\.scout-composer \.done-pill \{[\s\S]*background: #2DD4BF;/);
     assert.match(css, /\.scout-gear-sheet \.gear-ico \{[\s\S]*color: #2DD4BF;/);
@@ -314,6 +320,205 @@ describe("V1.9 ship fixes", () => {
     assert.match(app, /if \(active\?\.bookId === id\) active\.bookId = null;/);
     assert.match(app, /paintMapOverlays\(\);/);
     assert.doesNotMatch(gear, /Delete/);
-    assert.match(app, /data-act="books">Yardage Books/);
+    assert.doesNotMatch(app, /data-act="books">Yardage Books/);
+    assert.match(app, /\+ New Yardage Book/);
+    assert.match(booksScreen, /data-delete-book/);
+  });
+});
+
+describe("Talon V1.9 review fixes", () => {
+  it("keeps a yardage card beside its pin and flips nearby cards apart", () => {
+    const left = placePinCallout({
+      dotX: 220, dotY: 320, teeX: 250, teeY: 640, greenX: 250, greenY: 80,
+      screenW: 500, screenH: 728, pillW: 72, pillH: 36, side: "left", gap: 8,
+    });
+    const right = placePinCallout({
+      dotX: 248, dotY: 328, teeX: 250, teeY: 640, greenX: 250, greenY: 80,
+      screenW: 500, screenH: 728, pillW: 72, pillH: 36, side: "right", gap: 8,
+    });
+    assert.ok(left.pillX + 72 <= 220);
+    assert.ok(right.pillX >= 248);
+    assert.ok(Math.abs((left.pillY + 18) - 320) <= 2);
+    const app = readFileSync("src/app.ts", "utf8");
+    const paint = app.slice(app.indexOf("function paintMapOverlays"), app.indexOf("function paintAimCard"));
+    assert.doesNotMatch(paint, /pin-leader/);
+    assert.match(paint, /labelSides/);
+  });
+
+  it("spreads fairway hits across the fairway instead of stacking them on the center line", () => {
+    const layout = fairwayMissLayout([]);
+    const xs = [1, 6, 9, 11, 14].map((hole) => fairwayLaneX(hole, layout));
+    assert.ok(Math.max(...xs) - Math.min(...xs) > 40);
+    for (const x of xs) {
+      assert.ok(x > layout.cx - layout.stripHalf && x < layout.cx + layout.stripHalf);
+    }
+  });
+
+  it("sorts the start-round book picker by the book just worked on", () => {
+    const app = readFileSync("src/app.ts", "utf8");
+    const sheet = app.slice(app.indexOf("function renderStartSheet"), app.indexOf("function rememberScoutBook"));
+    assert.match(sheet, /sort\(\(a, b\) => b\.updatedAt - a\.updatedAt/);
+    assert.match(sheet, /scrollIntoView/);
+    assert.match(app, /title: "Are you sure\?"/);
+    assert.match(app, /action: "Save"/);
+    assert.doesNotMatch(app, /data-course-filter/);
+    assert.match(app, /sort\(\(a, b\) => \(b\.finishedAt \?\? b\.startedAt\) - \(a\.finishedAt \?\? a\.startedAt\)\)/);
+  });
+});
+
+describe("Talon V1.9 follow-up fixes", () => {
+  it("keeps each yardage card centered on its own pin when nearby pins share a line", () => {
+    const sides = labelSides(
+      [
+        { id: "carry", x: 250, y: 391 },
+        { id: "layup", x: 250, y: 399 },
+      ],
+      500,
+    );
+    assert.notEqual(sides.carry, sides.layup);
+    const carry = placePinCallout({
+      dotX: 250, dotY: 391, teeX: 250, teeY: 640, greenX: 250, greenY: 80,
+      screenW: 500, screenH: 728, pillW: 44, pillH: 44, side: sides.carry, gap: 8,
+    });
+    const layup = placePinCallout({
+      dotX: 250, dotY: 399, teeX: 250, teeY: 640, greenX: 250, greenY: 80,
+      screenW: 500, screenH: 728, pillW: 44, pillH: 44, side: sides.layup, gap: 8,
+      obstacles: [{ x: carry.pillX, y: carry.pillY, w: 44, h: 44 }],
+    });
+    assert.ok(Math.abs(carry.pillY + 22 - 391) <= 2);
+    assert.ok(Math.abs(layup.pillY + 22 - 399) <= 2);
+    assert.equal(carry.side === "left" ? carry.pillX + 44 <= 250 : carry.pillX >= 250, true);
+    assert.equal(layup.side === "left" ? layup.pillX + 44 <= 250 : layup.pillX >= 250, true);
+    const paint = readFileSync("src/app.ts", "utf8");
+    const overlays = paint.slice(paint.indexOf("function paintMapOverlays"), paint.indexOf("function paintAimCard"));
+    assert.doesNotMatch(overlays, /w: 20, h: 20/);
+    assert.match(overlays, /placedCards/);
+    assert.match(overlays, /pill\?\.offsetWidth/);
+  });
+
+  it("resolves Scout from the open yardage book while a round is active", () => {
+    const app = readFileSync("src/app.ts", "utf8");
+    assert.match(app, /const id = screen === "scout" \? activeBook\(\)\?\.courseId \?\? prefs\.courseId : active\?\.courseId \?\? prefs\.courseId;/);
+  });
+
+  it("keeps an imported book's own course", () => {
+    const incoming = {
+      id: "micke",
+      courseId: "micke-grove",
+      name: "Micke Book",
+      shared: false,
+      createdAt: 1,
+      updatedAt: 1,
+      pins: [{ id: "p1", hole: 1, kind: "carry", at: { lat: 38.07, lng: -121.27 }, note: "" }],
+      plans: {},
+    } as YardageBook;
+    const imported = importSharedBook(JSON.stringify(sharePayload(incoming)), []);
+    assert.equal(imported?.courseId, "micke-grove");
+    const app = readFileSync("src/app.ts", "utf8");
+    const importer = app.slice(app.indexOf("function importBookText"), app.indexOf("async function shareBook"));
+    assert.match(importer, /importSharedBook\(text, books\)/);
+    assert.doesNotMatch(importer, /prefs\.courseId/);
+  });
+
+  it("puts fairway yardage labels inside the fairway and separates left-miss hole labels", () => {
+    const app = readFileSync("src/app.ts", "utf8");
+    const plot = app.slice(app.indexOf("function fairwayPlotHtml"), app.indexOf("function telemetryGreen"));
+    assert.match(plot, /fairwayLeft \+ 6/);
+    assert.match(plot, /fairwayMissMarks/);
+    assert.match(plot, /class="miss-label"/);
+    assert.doesNotMatch(plot, /yardText\(12, label\.y/);
+    assert.doesNotMatch(plot, /yardText\(390, label\.y/);
+    assert.doesNotMatch(plot, /x: 34/);
+    assert.deepEqual(fairwayMissMarks(40), [10, 20, 30, 40]);
+    assert.deepEqual(fairwayMissMarks(80), [10, 20, 30, 40]);
+    assert.doesNotMatch(plot, /staggerMiss/);
+    assert.doesNotMatch(plot, /row \* 16/);
+    assert.match(plot, /fill="none"/);
+    assert.match(plot, /overlap \* 2\.4/);
+    const missLayout = fairwayMissLayout([12, 47, 76]);
+    assert.equal(missLayout.maxOff, 40);
+    const near = fairwayMissX("left", 10, missLayout);
+    const far = fairwayMissX("left", 40, missLayout);
+    const past = fairwayMissX("left", 76, missLayout);
+    assert.ok(near < missLayout.cx - missLayout.stripHalf);
+    assert.ok(far < near - 16, `40-yard miss ${far} should sit left of a 10-yard miss ${near}`);
+    assert.ok(Math.abs(past - far) < 0.01, "a miss past 40 yards stays at the 40-yard edge");
+    assert.ok(far <= 20, `40-yard mark ${far} should sit near the outer edge`);
+    const layout = fairwayMissLayout([12, 18]);
+    const yFor = (yards: number) => 318 - yards;
+    const marks = spreadFairwayDots(
+      [
+        { side: "left", yards: 250, yardsOff: 12, hole: 2 },
+        { side: "left", yards: 246, yardsOff: 14, hole: 10 },
+        { side: "left", yards: 220, yardsOff: 10, hole: 12 },
+        { side: "left", yards: 216, yardsOff: 16, hole: 18 },
+      ],
+      layout,
+      yFor,
+    );
+    for (let i = 0; i < marks.length; i++) {
+      for (let j = i + 1; j < marks.length; j++) {
+        const close = Math.abs(marks[i].labelX - marks[j].labelX) < 20 && Math.abs(marks[i].labelY - marks[j].labelY) < 12;
+        assert.equal(close, false, `H${[2, 10, 12, 18][i]} overlaps H${[2, 10, 12, 18][j]}`);
+      }
+    }
+  });
+
+  it("shrinks the scout aim card to its text", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    assert.match(css, /\.aim-card\.scout-aim \{ width: max-content;/);
+    const app = readFileSync("src/app.ts", "utf8");
+    const aim = app.slice(app.indexOf("function paintAimCard"), app.indexOf("function loadSampleBook"));
+    assert.match(aim, /card\.offsetWidth/);
+    assert.match(aim, /screen !== "scout" && !tournamentOn\(\)/);
+    assert.match(css, /\.aim-card\.scout-aim\.dragging strong/);
+  });
+
+  it("rejects an imported book for an unknown course", () => {
+    const app = readFileSync("src/app.ts", "utf8");
+    const importer = app.slice(app.indexOf("function importBookText"), app.indexOf("async function shareBook"));
+    const opener = app.slice(app.indexOf("function openScoutBook"), app.indexOf("function scoutHoleData"));
+    assert.match(importer, /courseItem\.id === imported\.courseId/);
+    assert.match(importer, /That yardage book is for a course Talon doesn't have/);
+    assert.match(opener, /courseItem\.id === book\.courseId/);
+    assert.match(opener, /That yardage book is for a course Talon doesn't have/);
+  });
+
+  it("shifts a blocked pin card as little as possible instead of overlapping", () => {
+    const first = placePinCard({
+      dotX: 250, dotY: 360, screenW: 500, screenH: 728, pillW: 44, pillH: 44, side: "right", gap: 10,
+    });
+    const second = placePinCard({
+      dotX: 250, dotY: 368, screenW: 500, screenH: 728, pillW: 44, pillH: 44, side: "right", gap: 10,
+      obstacles: [
+        { x: first.pillX, y: first.pillY, w: 44, h: 44 },
+        { x: 245, y: 355, w: 10, h: 10 },
+      ],
+    });
+    const overlap = second.pillX < first.pillX + 44 && second.pillX + 44 > first.pillX && second.pillY < first.pillY + 44 && second.pillY + 44 > first.pillY;
+    assert.equal(overlap, false);
+    assert.ok(Math.abs(second.pillY + 22 - 368) <= 24);
+    assert.equal(second.side === "left" ? second.pillX + 44 <= 250 : second.pillX >= 250, true);
+    const edge = placePinCard({
+      dotX: 28, dotY: 400, screenW: 500, screenH: 728, pillW: 44, pillH: 44, side: "left", gap: 10,
+    });
+    assert.equal(edge.side, "right");
+    assert.ok(edge.pillX >= 28);
+    const tucked = placePinCard({
+      dotX: 248, dotY: 398, screenW: 500, screenH: 728, pillW: 33, pillH: 18, side: "left", gap: 10,
+      obstacles: [
+        { x: 202, y: 371, w: 36, h: 39 },
+        { x: 262, y: 384, w: 33, h: 18 },
+        { x: 260, y: 403, w: 33, h: 18 },
+      ],
+    });
+    const tuckedBox = { x: tucked.pillX, y: tucked.pillY, w: 33, h: 18 };
+    const blockers = [
+      { x: 202, y: 371, w: 36, h: 39 },
+      { x: 262, y: 384, w: 33, h: 18 },
+      { x: 260, y: 403, w: 33, h: 18 },
+    ];
+    assert.equal(blockers.some((box) => tuckedBox.x < box.x + box.w && tuckedBox.x + tuckedBox.w > box.x && tuckedBox.y < box.y + box.h && tuckedBox.y + tuckedBox.h > box.y), false);
+    assert.ok(Math.abs(tucked.pillY + 9 - 398) <= 30);
   });
 });
