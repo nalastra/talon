@@ -1208,7 +1208,7 @@ export class HoleMap {
       this.clearPlaceHoldTimer();
       if (this.pointers.size >= 2) {
         const d = this.currentPinch();
-        if (this.pinchDist > 0) {
+        if (this.pinchDist > 0 && d > 0) {
           const factor = d / this.pinchDist;
           const focal = this.pinchFocal();
           this.applyZoom(factor, focal.x, focal.y);

@@ -217,6 +217,35 @@ describe("Talon V1.8.5 sample round", () => {
   });
 });
 
+describe("Talon V1.8.5 scout review fixes", () => {
+  const app = readFileSync("src/app.ts", "utf8");
+  const map = readFileSync("src/map/holeMap.ts", "utf8");
+
+  it("refuses a yardage book from another course", () => {
+    const fn = app.slice(app.indexOf("function scoutBookToOpen"), app.indexOf("function startFreshScoutBook"));
+    assert.match(fn, /item\.id === startBookId && item\.courseId === prefs\.courseId/);
+    assert.match(fn, /item\.id === remembered && item\.courseId === prefs\.courseId/);
+    assert.doesNotMatch(fn, /books\.find\(\(item\) => item\.id === id\)/);
+  });
+
+  it("closes the paste box only after a successful import", () => {
+    const fn = app.slice(app.indexOf("function importBookText"), app.indexOf("async function shareBook"));
+    const failure = fn.slice(0, fn.indexOf("books.push"));
+    assert.match(failure, /if \(!imported\)/);
+    assert.doesNotMatch(failure, /scoutImportOpen = false/);
+    assert.match(fn, /scoutImportOpen = false;\s*render\(\)/);
+    assert.doesNotMatch(app, /importBookText\(pasted\);\s*scoutImportOpen = false/);
+  });
+
+  it("keeps the scout header book name in step with the open book", () => {
+    const fn = app.slice(app.indexOf("function refreshScoutWork"), app.indexOf("function scoutBodyHtml"));
+    assert.match(fn, /querySelector\("\.scout-bookname"\)/);
+    assert.match(fn, /book\?\.name \|\| "No Yardage Book"/);
+    assert.match(map, /if \(this\.pinchDist > 0 && d > 0\)/);
+    assert.match(app, /\.target-card, \.scout-bookbar/);
+  });
+});
+
 describe("Talon V1.8.5 shell", () => {
   it("bumps the service worker shell cache to v18", () => {
     assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v18/);

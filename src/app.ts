@@ -5924,7 +5924,7 @@ function aimCardVisible(): boolean {
 function calloutObstacles(host: HTMLElement): ScreenBox[] {
   const boxes: ScreenBox[] = [];
   const hostRect = host.getBoundingClientRect();
-  host.querySelectorAll<HTMLElement>(".caddie-yards, .caddie-yard-stack, .fmb, .target-card").forEach((card) => {
+  host.querySelectorAll<HTMLElement>(".caddie-yards, .caddie-yard-stack, .fmb, .target-card, .scout-bookbar").forEach((card) => {
     const rect = card.getBoundingClientRect();
     if (rect.width < 8 || rect.height < 8) return;
     boxes.push({
@@ -6389,9 +6389,13 @@ function scoutBookToOpen(): YardageBook | undefined {
   const remembered = startPrefs[prefs.courseId]?.bookId;
   const explicitNone = startBookId === null && remembered === null;
   if (explicitNone) return undefined;
-  const id = startBookId ?? (remembered || null);
-  if (!id) return undefined;
-  return books.find((item) => item.id === id);
+  const fromStart = startBookId
+    ? books.find((item) => item.id === startBookId && item.courseId === prefs.courseId)
+    : undefined;
+  if (fromStart) return fromStart;
+  return remembered
+    ? books.find((item) => item.id === remembered && item.courseId === prefs.courseId)
+    : undefined;
 }
 
 function startFreshScoutBook(): void {
@@ -6563,6 +6567,8 @@ function refreshScoutWork(): void {
   const work = document.querySelector<HTMLElement>(".scout-work");
   if (!work) return;
   const book = activeBook();
+  const nameEl = app().querySelector(".scout-bookname");
+  if (nameEl) nameEl.textContent = book?.name || "No Yardage Book";
   const plan = planFor(book, scoutHole);
   const pins = holePins(scoutHole);
   work.classList.toggle("expanded", scoutIsExpanded());
@@ -6868,7 +6874,6 @@ function bindScoutWork(): void {
     const pasted = app().querySelector<HTMLTextAreaElement>("[data-import-text]")?.value.trim();
     if (pasted) {
       importBookText(pasted);
-      scoutImportOpen = false;
       return;
     }
     if (!scoutImportOpen) {
@@ -6990,6 +6995,7 @@ function importBookText(text: string): void {
   books.push(imported);
   scoutBookId = imported.id;
   persist();
+  scoutImportOpen = false;
   render();
   toast(`Imported ${imported.name}`);
 }
