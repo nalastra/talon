@@ -72,8 +72,8 @@ describe("Talon V1.8.1 scout and review backlog", () => {
     assert.match(app, /insertSwingBeforePutts\(hs\.shots, shot\)/);
     assert.match(app, /caddieOn\(\) \? "\+ Shot" : "\+ SHOT"/);
     assert.match(app, /function finishRound\(\): void \{[\s\S]*roundMenu = false;[\s\S]*shotSheet = false;[\s\S]*shotWaitMap = false;[\s\S]*planOpen = false;[\s\S]*caddiePinSet = false;[\s\S]*undoShot = null;/);
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v17/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v17/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v18/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v18/);
     assert.match(readFileSync("src/keyboard.ts", "utf8"), /visualViewport/);
     assert.match(readFileSync("src/styles.css", "utf8"), /--kb-inset/);
   });

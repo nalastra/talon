@@ -13,10 +13,10 @@ import {
 import { TILE_CACHE } from "../offline";
 import { clubMark } from "../clubMark";
 import type { CourseData, HoleData, LatLng, MapMode, Shot } from "../types";
+import { MERC_Z, mercator as merc, projectPoint, unprojectPoint, unmercator as unmerc, zoomAbout } from "./project";
 import { fallbackProvider, isPlaceholderTile, satelliteProvider } from "./tileProvider";
 
 const TILE = 256;
-const MERC_Z = 19;
 const MAX_Z = satelliteProvider.maxNativeZoom;
 
 export type MapView = "hole" | "green" | "edit";
@@ -1210,7 +1210,8 @@ export class HoleMap {
         const d = this.currentPinch();
         if (this.pinchDist > 0) {
           const factor = d / this.pinchDist;
-          this.scale = this.clampScale(this.scale * factor);
+          const focal = this.pinchFocal();
+          this.applyZoom(factor, focal.x, focal.y);
           this.pinchDist = d;
           this.requestDraw();
           if (this.shotAdjust) this.applyAdjustShot();
@@ -1442,7 +1443,8 @@ export class HoleMap {
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
     const factor = e.deltaY > 0 ? 0.92 : 1.08;
-    this.scale = this.clampScale(this.scale * factor);
+    const focal = this.localClient(e.clientX, e.clientY);
+    this.applyZoom(factor, focal.x, focal.y);
     if (this.shotAdjust) this.applyAdjustShot();
     if (this.puttAdjust) this.applyAdjustPutt();
     if (this.placeFocus || this.shotAdjust || this.puttAdjust) this.onChange?.();
@@ -1469,16 +1471,7 @@ export class HoleMap {
   }
 
   private shotScreen(shot: Shot): { x: number; y: number } {
-    const s = this.toScreen(shot.start);
-    if (this.shotAdjust && shot.id === this.selectedShotId) return s;
-    if (this.player) {
-      const ball = this.toScreen(this.player);
-      if (Math.hypot(s.x - ball.x, s.y - ball.y) < 16) {
-        s.x -= 18;
-        s.y -= 16;
-      }
-    }
-    return s;
+    return this.toScreen(shot.start);
   }
 
   private nearSightline(pt: { x: number; y: number }): boolean {
@@ -1537,6 +1530,28 @@ export class HoleMap {
     return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
   }
 
+  private pinchFocal(): { x: number; y: number } {
+    const pts = [...this.pointers.values()];
+    return this.localClient((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
+  }
+
+  private viewCamera() {
+    return {
+      center: this.center,
+      scale: this.scale,
+      rotation: this.rotation,
+      viewShiftY: this.viewShiftY,
+      width: this.width,
+      height: this.height,
+    };
+  }
+
+  private applyZoom(factor: number, focalX: number, focalY: number): void {
+    const next = zoomAbout(this.viewCamera(), factor, focalX, focalY, (scale) => this.clampScale(scale));
+    this.scale = next.scale;
+    this.center = next.center;
+  }
+
   private panBy(dx: number, dy: number): void {
     const rot = this.rotation;
     const mx = (dx * Math.cos(-rot) - dy * Math.sin(-rot)) / this.scale;
@@ -1558,27 +1573,11 @@ export class HoleMap {
   }
 
   private toScreen(p: LatLng): { x: number; y: number } {
-    const c = merc(this.center);
-    const m = merc(p);
-    const dx = m.x - c.x;
-    const dy = m.y - c.y;
-    const rot = this.rotation;
-    const rx = dx * Math.cos(rot) - dy * Math.sin(rot);
-    const ry = dx * Math.sin(rot) + dy * Math.cos(rot);
-    return {
-      x: this.width / 2 + rx * this.scale,
-      y: this.height / 2 + ry * this.scale + this.viewShiftY,
-    };
+    return projectPoint(this.viewCamera(), p);
   }
 
   private fromScreen(x: number, y: number): LatLng {
-    const rx = (x - this.width / 2) / this.scale;
-    const ry = (y - this.height / 2 - this.viewShiftY) / this.scale;
-    const rot = -this.rotation;
-    const dx = rx * Math.cos(rot) - ry * Math.sin(rot);
-    const dy = rx * Math.sin(rot) + ry * Math.cos(rot);
-    const c = merc(this.center);
-    return unmerc(c.x + dx, c.y + dy);
+    return unprojectPoint(this.viewCamera(), x, y);
   }
 
   requestDraw(): void {
@@ -1800,7 +1799,7 @@ export class HoleMap {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.setTransform(a * this.dpr, b * this.dpr, c * this.dpr, d * this.dpr, p0.x * this.dpr, p0.y * this.dpr);
-    ctx.drawImage(img, -0.6, -0.6, iw + 1.2, ih + 1.2);
+    ctx.drawImage(img, 0, 0, iw, ih);
     ctx.restore();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
@@ -2867,23 +2866,6 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
-}
-
-function merc(p: LatLng): { x: number; y: number } {
-  const s = 256 * 2 ** MERC_Z;
-  const x = ((p.lng + 180) / 360) * s;
-  const lat = clamp(p.lat, -85.05, 85.05);
-  const r = (lat * Math.PI) / 180;
-  const y = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * s;
-  return { x, y };
-}
-
-function unmerc(x: number, y: number): LatLng {
-  const s = 256 * 2 ** MERC_Z;
-  const lng = (x / s) * 360 - 180;
-  const n = Math.PI - (2 * Math.PI * y) / s;
-  const lat = (180 / Math.PI) * Math.atan(Math.sinh(n));
-  return { lat, lng };
 }
 
 function lngLatToTile(lng: number, lat: number, z: number): { x: number; y: number } {

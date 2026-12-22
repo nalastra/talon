@@ -1,4 +1,4 @@
-const SHELL = "rangefinder-shell-v17";
+const SHELL = "rangefinder-shell-v18";
 const TILES = "ace-golf-sat-v1";
 const SHELL_URLS = [
   "./",

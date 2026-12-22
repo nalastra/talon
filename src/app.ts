@@ -11,7 +11,7 @@ import {
 } from "./courses";
 import { clubMark } from "./clubMark";
 import { recalculateHoleAndRound, recalculateRound } from "./roundRecalc";
-import { fairwayMissLayout, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, radialLabelPoint, separateRadialLabels, spreadFairwayDots, spreadRadialMarks, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
+import { fairwayMissLayout, fairwayPlotY, fairwayScale, girPlotLayout, girPlotPoint, lagDotPx, lagInBucket, lagLeaveCallout, lagLeaveSummary, lagPlotLayout, spreadFairwayDots, spreadRadialMarks, SHOT_LAND_MS, SHOT_LEAD_MS, type LagBucket } from "./dispersionPlot";
 import { buildHighlightReel, highlightAdvanceStillArmed, type HighlightShot } from "./highlights";
 import { liveClubTapLogsAtGps, mapPlacementArmed } from "./liveShot";
 import { PUTT_DISTANCE_CHIPS, clampPuttToPolygon, puttAtFeetOnGreen, puttFeetFromPin } from "./puttPlace";
@@ -36,8 +36,9 @@ import {
   yardsBetween,
 } from "./geo";
 import { HoleMap, type TracerShot, type TracerState } from "./map/holeMap";
+import { placePinCallout, type ScreenBox } from "./pinCallout";
 import { keyboardOpen } from "./keyboard";
-import { dropPinAtTarget, pinLabelShifts, scoutPinYards, seedScoutTarget } from "./scoutMode";
+import { dropPinAtTarget, scoutPinYards, seedScoutTarget } from "./scoutMode";
 import { buildSampleReserveBook, SAMPLE_BOOK_NAME, SAMPLE_COURSE_ID } from "./sampleBook";
 import { insertSwingBeforePutts } from "./shotOrder";
 import {
@@ -98,7 +99,6 @@ import {
   forgetBook,
   holesCovered,
   importSharedBook,
-  labelSides,
   loadBooks,
   loadStartPrefs,
   pinChipLabel,
@@ -250,6 +250,7 @@ let scoutEditId: string | null = null;
 let scoutMenu: "root" | "holes" | "sheet" | null = null;
 let scoutRenameId: string | null = null;
 let scoutNewName = "";
+let scoutImportOpen = false;
 let scoutSheet: "auto" | "up" | "down" = "auto";
 let restoreCamera: { center: LatLng; scale: number; rotation: number } | null = null;
 let skipNextHoleFit = false;
@@ -635,7 +636,7 @@ export async function boot(): Promise<void> {
   profiles = loadProfiles();
   startPrefs = loadStartPrefs();
   importHashBook();
-  if (!rounds.some((r) => r.id === "sample-reserve-blue-v4")) {
+  if (!rounds.some((r) => r.id === "sample-reserve-blue-v5")) {
     rounds = rounds.filter((r) => !r.sample);
     rounds.unshift(buildSampleRound(courses));
     saveRounds(rounds);
@@ -1814,7 +1815,7 @@ function renderHole(): void {
   app().innerHTML = `
     <div class="hole-shell ${viewOnly() ? "view-only" : ""}">
       <header class="hole-header">
-          ${viewOnly() ? `<button class="icon-btn" data-act="view-hole-back" aria-label="Back">‹</button>` : roundEdit ? `<button class="icon-btn" data-act="done-edit" aria-label="Done editing">‹</button>` : holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">⋯</button>`}
+          ${viewOnly() ? `<button class="icon-btn" data-act="view-hole-back" aria-label="Back">‹</button>` : roundEdit ? `<button class="icon-btn" data-act="done-edit" aria-label="Done editing">‹</button>` : holeEdit ? `<button class="icon-btn" data-act="edit-back" aria-label="Back">‹</button>` : `<button class="caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">${GEAR}</button>`}
           <div class="hole-nav">
             <button class="hole-step" data-act="prev" aria-label="Previous hole">‹</button>
             <button class="hole-num" data-act="holes" aria-label="Choose hole">${h.number}</button>
@@ -1828,7 +1829,7 @@ function renderHole(): void {
       </header>
       <div class="map-pane ${shotEditorOpen ? "editing-shot" : ""} ${placeFocus ? "placing-focus" : ""}">
         <canvas id="hole-canvas" aria-label="Hole map"></canvas>
-        <div class="hole-score-pill" id="hole-score-pill">${esc(holeScorePillText(hs))}</div>
+        <div class="hole-score-pill" id="hole-score-pill"${holeStrokes(hs) <= 0 ? " hidden" : ""}>${esc(holeScorePillText(hs))}</div>
         <div id="target-card"></div>
         <div class="hud-right" id="hud-right"></div>
         <div class="bottom-left-stack">
@@ -2156,7 +2157,10 @@ function refreshDock(): void {
   const chip = document.querySelector(".hole-header .score-chip");
   if (chip) chip.textContent = formatRel(scoreToPar(active));
   const holePill = document.getElementById("hole-score-pill");
-  if (holePill) holePill.textContent = holeScorePillText(hs);
+  if (holePill) {
+    holePill.textContent = holeScorePillText(hs);
+    holePill.hidden = holeStrokes(hs) <= 0;
+  }
   refreshAttrib();
   refreshLastShot();
   const cta = document.querySelector(".shot-cta");
@@ -4631,11 +4635,11 @@ function fairwayPlotHtml(f: RoundAnalytics["fwy"], expanded = false): string {
       <text x="${Math.max(26, left - 2).toFixed(1)}" y="24" text-anchor="end" fill="#F5B73B" font-size="${font}" font-weight="800">${yards}y</text>
       <text x="${Math.min(374, right + 2).toFixed(1)}" y="24" text-anchor="start" fill="#FB7185" font-size="${font}" font-weight="800">${yards}y</text>`;
   }).join("");
-  const placed = spreadFairwayDots(f.dots, layout, yFor, { minSep: expanded ? 22 : 15, labelGap: expanded ? 9 : 7 });
+  const placed = spreadFairwayDots(f.dots, layout, yFor, { minSep: expanded ? 22 : 15, labelGap: expanded ? 0 : 7 });
   const dots = f.dots.map((dot, index) => {
     const mark = placed[index];
     const fill = dot.side === "fairway" ? "#2DD4BF" : dot.side === "left" ? "#F5B73B" : "#FB7185";
-    const tag = `<text class="plot-dot" data-plot="fwy" data-dot="${index}" x="${mark.labelX.toFixed(1)}" y="${mark.labelY.toFixed(1)}" text-anchor="${mark.anchor}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="${expanded ? 12 : 9}" font-weight="800">H${dot.hole}</text>`;
+    const tag = expanded ? "" : `<text class="plot-dot" data-plot="fwy" data-dot="${index}" x="${mark.labelX.toFixed(1)}" y="${mark.labelY.toFixed(1)}" text-anchor="${mark.anchor}" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="9" font-weight="800">H${dot.hole}</text>`;
     return `<circle class="plot-dot" data-plot="fwy" data-dot="${index}" cx="${mark.x.toFixed(1)}" cy="${mark.y.toFixed(1)}" r="${expanded ? 6.5 : 5.2}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
   }).join("");
   return `<svg class="fwy-plot" viewBox="0 0 400 360" style="--plot-aspect: 1.1111" role="img" aria-label="Fairway dispersion">
@@ -4672,18 +4676,13 @@ function girPlotHtml(dots: RoundAnalytics["gir"]["dots"], expanded = false): str
     dots.map((dot) => girPlotPoint(dot, layout)),
     layout.cx,
     layout.cy,
-    { minSep: expanded ? 34 : 18, ringsPx: rings, labelBand: expanded ? 22 : 18, labelGap: expanded ? 14 : 0, labelSep: expanded ? 26 : 0 },
+    { minSep: expanded ? 22 : 18, ringsPx: rings, labelBand: 0, labelGap: 0, labelSep: 0 },
   );
-  const labels = expanded
-    ? separateRadialLabels(placed.map((pt) => radialLabelPoint(pt, layout.cx, layout.cy, 13)), 24, 360)
-    : [];
   const marks = dots.map((dot, index) => {
     const pt = placed[index];
-    const label = labels[index] ?? radialLabelPoint(pt, layout.cx, layout.cy, 10);
-    const tag = expanded ? `<text class="plot-dot" data-plot="gir" data-dot="${index}" x="${label.x.toFixed(1)}" y="${Math.min(360, label.y).toFixed(1)}" text-anchor="middle" fill="#F5F8FB" stroke="#0d131a" stroke-width="3" paint-order="stroke" font-size="11" font-weight="800">H${dot.hole}</text>` : "";
-    return `<circle class="plot-dot" data-plot="gir" data-dot="${index}" data-hit="${dot.hit ? "1" : "0"}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>${tag}`;
+    return `<circle class="plot-dot" data-plot="gir" data-dot="${index}" data-hit="${dot.hit ? "1" : "0"}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${dot.hit ? "#2DD4BF" : "#FB7185"}" stroke="#0D131A" stroke-width="1.2"/>`;
   }).join("");
-  return `<svg class="gir-plot" viewBox="0 0 360 372" style="--plot-aspect: 0.9677" role="img" aria-label="GIR proximity">
+  return `<svg class="gir-plot" viewBox="0 0 360 408" style="--plot-aspect: 0.8824" role="img" aria-label="GIR proximity">
     ${telemetryGreen(layout, layout.greenFt, [10, 20, 30], expanded)}
     ${marks}
   </svg>`;
@@ -4709,7 +4708,7 @@ function lagPlotHtml(dots: RoundAnalytics["putts"]["lagLeaves"], expanded = fals
     const fill = dot.made ? "#2DD4BF" : dot.feet >= 40 ? "#FB7185" : dot.feet >= 25 ? "#F5B73B" : "#7DD3FC";
     return `<circle class="plot-dot" data-plot="lag" data-dot="${dot.sourceIndex}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${expanded ? 6.5 : 5}" fill="${fill}" stroke="#0D131A" stroke-width="1.2"/>`;
   }).join("");
-  return `<svg class="lag-plot" viewBox="0 0 360 360" style="--plot-aspect: 1" role="img" aria-label="Putting lag leave">
+  return `<svg class="lag-plot" viewBox="0 0 360 392" style="--plot-aspect: 0.9184" role="img" aria-label="Putting lag leave">
     ${telemetryGreen(layout, greenFt, [3, 6, 10], expanded)}
     ${marks}
   </svg>`;
@@ -5842,22 +5841,45 @@ function bindPlanDrawer(): void {
 }
 
 function roundMenuHtml(): string {
-  const caddie = Boolean(active?.caddieHud);
-  return `<div class="sheet-scrim-v18" data-act="close-menu"></div>
+  if (!active) return "";
+  const caddie = Boolean(active.caddieHud);
+  const rel = formatRel(scoreToPar(active));
+  const thru = holesThru(active);
+  const hole = active.holes[active.currentHole - 1];
+  return `<div class="sheet-scrim" data-act="close-menu"></div>
     <section class="round-menu" role="dialog" aria-label="Round">
-      <div class="sheet-grabber" aria-hidden="true"></div>
-      <button class="menu-row" data-act="scorecard">Scorecard</button>
-      <button class="menu-row" data-act="set-pin">Set Pin</button>
-      <button class="menu-row" data-act="settings">Round Settings</button>
-      <button class="menu-row" data-act="toggle-caddie">${caddie ? "Switch to Standard HUD" : "Switch to Caddie HUD"}</button>
-      <button class="menu-row" data-act="finish-round">End Round</button>
+      <div class="sheet-grab" aria-hidden="true"><i></i></div>
+      <div class="sheet-head">
+        <button class="sheet-done" data-act="close-menu" aria-label="Close">✕ Done</button>
+        <div class="sheet-title">
+          <strong>Round</strong>
+          <span>Hole ${active.currentHole} · Par ${hole?.par ?? ""}</span>
+        </div>
+      </div>
+      <div class="sheet-kicker"><span>This round</span><span>Hole ${active.currentHole} of 18</span></div>
+      <div class="round-menu-card">
+        <button class="sheet-score" data-act="scorecard">
+          <span class="sheet-badge">${esc(rel)}</span>
+          <span class="sheet-score-copy">
+            <strong>Scorecard</strong>
+            <span>Thru ${thru} · View & edit holes</span>
+          </span>
+          <span class="sheet-chevron" aria-hidden="true">›</span>
+        </button>
+        <button class="menu-action" data-act="set-pin">Set Pin<span aria-hidden="true">›</span></button>
+        <button class="menu-action" data-act="settings">Round Settings<span aria-hidden="true">›</span></button>
+        <button class="menu-action" data-act="toggle-caddie">${caddie ? "Switch to Standard HUD" : "Switch to Caddie HUD"}<span aria-hidden="true">›</span></button>
+      </div>
+      <button class="menu-end" data-act="finish-round">End Round</button>
     </section>`;
 }
 
 function bindRoundMenu(): void {
-  app().querySelector("[data-act=close-menu]")?.addEventListener("click", () => {
-    roundMenu = false;
-    render();
+  app().querySelectorAll("[data-act=close-menu]").forEach((el) => {
+    el.addEventListener("click", () => {
+      roundMenu = false;
+      render();
+    });
   });
   app().querySelector(".round-menu [data-act=scorecard]")?.addEventListener("click", () => {
     roundMenu = false;
@@ -5891,6 +5913,32 @@ function pinYards(origin: LatLng, at: LatLng): number {
   return Math.round(yardsBetween(origin, at));
 }
 
+function aimCardVisible(): boolean {
+  if (screen === "scout") {
+    const sheetCoversCard = (scoutTool === "plan" || scoutTool === "books" || scoutMenu != null) && scoutIsExpanded();
+    return !sheetCoversCard;
+  }
+  return screen === "hole" && caddieOn();
+}
+
+function calloutObstacles(host: HTMLElement): ScreenBox[] {
+  const boxes: ScreenBox[] = [];
+  const hostRect = host.getBoundingClientRect();
+  host.querySelectorAll<HTMLElement>(".caddie-yards, .caddie-yard-stack, .fmb, .target-card").forEach((card) => {
+    const rect = card.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 8) return;
+    boxes.push({
+      x: rect.left - hostRect.left,
+      y: rect.top - hostRect.top,
+      w: rect.width,
+      h: rect.height,
+    });
+  });
+  const screenW = host.clientWidth || 500;
+  boxes.push({ x: screenW - 95, y: 0, w: 95, h: 165 });
+  return boxes;
+}
+
 function ensureOverlay(host: HTMLElement, selector: string, className: string): HTMLElement {
   const existing = host.querySelector<HTMLElement>(selector);
   if (existing) return existing;
@@ -5908,42 +5956,31 @@ function paintMapOverlays(): void {
   const pins = holePins(holeNo);
   const origin = pinOrigin();
   const width = host.clientWidth || 500;
-  const projected = pins.map((pin) => {
-    const pt = map!.project(pin.at);
-    return { id: pin.id, x: pt.x, y: pt.y };
-  });
-  const sides = labelSides(projected, width);
-  const aimPoint = screen === "scout" ? scoutTarget : target;
-  if (aimPoint) {
-    const aim = map.project(aimPoint);
-    for (const pin of pins) {
-      const pt = map.project(pin.at);
-      if (Math.hypot(pt.x - aim.x, pt.y - aim.y) < 120) sides[pin.id] = aim.x >= pt.x ? "left" : "right";
-    }
-  }
-  const shifts = pinLabelShifts(projected.map((pin) => ({ ...pin, side: sides[pin.id] ?? "right" })));
+  const height = host.clientHeight || 728;
+  const teeAt = screen === "scout" ? scoutTee() : player ?? teeSpot();
+  const greenAt = screen === "scout" ? scoutHoleData().pin : currentPin();
+  const teeScreen = map.project(teeAt);
+  const greenScreen = map.project(greenAt);
+  const obstacles = calloutObstacles(host);
   const keep = new Set(pins.map((pin) => pin.id));
   host.querySelectorAll<HTMLElement>(".book-pin").forEach((el) => {
     if (!keep.has(el.dataset.pinId || "")) el.remove();
   });
+  const livePins = screen !== "scout";
   for (const pin of pins) {
     const pt = map.project(pin.at);
     const yards = pinYards(origin, pin.at);
-    const side = sides[pin.id] ?? "right";
     const selected = screen === "scout" && scoutEditId === pin.id;
     let el = host.querySelector<HTMLElement>(`.book-pin[data-pin-id="${CSS.escape(pin.id)}"]`);
     if (!el) {
       el = document.createElement("div");
       el.dataset.pinId = pin.id;
-      el.innerHTML = `<button class="dot" data-pin="${esc(pin.id)}"></button>
+      el.innerHTML = `<svg class="pin-leader" aria-hidden="true"><line x1="0" y1="0" /></svg>
+        <button class="dot" data-pin="${esc(pin.id)}"></button>
         <button class="chip" data-pin="${esc(pin.id)}"></button>`;
       host.appendChild(el);
       bindPinNode(el);
     }
-    el.className = `book-pin ${pin.kind}${side === "left" ? " flip" : ""}${selected ? " on" : ""}`;
-    el.style.left = `${pt.x}px`;
-    el.style.top = `${pt.y}px`;
-    el.style.setProperty("--chip-shift", `${shifts[pin.id] ?? 0}px`);
     const label = pinChipLabel(pin.kind, yards);
     const dot = el.querySelector<HTMLElement>(".dot");
     const chip = el.querySelector<HTMLElement>(".chip");
@@ -5952,13 +5989,41 @@ function paintMapOverlays(): void {
       const html = `${esc(label)}${pin.note.trim() ? `<i class="note-dot"></i>` : ""}`;
       if (chip.innerHTML !== html) chip.innerHTML = html;
     }
+    const pillW = Math.max(88, chip?.offsetWidth || label.length * 7 + 28);
+    const pillH = Math.max(44, chip?.offsetHeight || 44);
+    const place = placePinCallout({
+      dotX: pt.x,
+      dotY: pt.y,
+      teeX: teeScreen.x,
+      teeY: teeScreen.y,
+      greenX: greenScreen.x,
+      greenY: greenScreen.y,
+      screenW: width,
+      screenH: height,
+      pillW,
+      pillH,
+      obstacles,
+    });
+    obstacles.push({ x: place.pillX, y: place.pillY, w: pillW, h: pillH });
+    el.className = `book-pin ${pin.kind}${livePins ? " is-live" : ""}${selected ? " on" : ""}`;
+    el.style.left = `${pt.x}px`;
+    el.style.top = `${pt.y}px`;
+    const line = el.querySelector("line");
+    if (line) {
+      line.setAttribute("x2", String(Math.round(place.leaderX - pt.x)));
+      line.setAttribute("y2", String(Math.round(place.leaderY - pt.y)));
+    }
+    if (chip) {
+      chip.style.left = `${Math.round(place.pillX - pt.x)}px`;
+      chip.style.top = `${Math.round(place.pillY - pt.y)}px`;
+    }
   }
   host.querySelector(".target-chip")?.remove();
   host.querySelectorAll(".scout-leg").forEach((node) => node.remove());
   const aimPointLive = screen === "scout" ? scoutTarget : screen === "hole" ? target : null;
   const aimFrom = screen === "scout" ? origin : player;
   const aimPin = screen === "scout" ? scoutHoleData().pin : screen === "hole" ? currentPin() : null;
-  if (aimPointLive && aimFrom && aimPin) {
+  if (aimCardVisible() && aimPointLive && aimFrom && aimPin) {
     paintAimCard(host, aimPointLive, yardsBetween(aimPointLive, aimPin), yardsBetween(aimFrom, aimPointLive));
   } else {
     host.querySelector(".aim-card")?.remove();
@@ -6104,7 +6169,7 @@ function renderCaddieHole(): void {
     <div class="caddie-shell">
       <canvas id="hole-canvas" aria-label="Hole map"></canvas>
       <div class="caddie-top">
-        <button class="caddie-menu" data-act="round-menu" aria-label="Round menu">⋯</button>
+        <button class="caddie-menu" data-act="round-menu" aria-label="Round menu">${GEAR}</button>
         <button class="caddie-pill" data-act="round-menu" aria-label="Hole ${h.number}, Par ${hs.par}, ${yards} yards${tournamentOn() ? ", Tournament Legal" : ""}">
           <strong>Hole ${h.number}</strong>
           <span>Par ${hs.par} · ${yards} yd</span>
@@ -6312,14 +6377,40 @@ function renderStartSheet(): void {
   });
 }
 
-function openScout(): void {
-  let book = books.find((item) => item.id === (startBookId ?? startPrefs[prefs.courseId]?.bookId)) ?? booksForCourse(books, prefs.courseId)[0];
-  if (!book) {
-    book = createBook(prefs.courseId, "My Yardage Book", books);
-    books.push(book);
-  }
+function rememberScoutBook(book: YardageBook, push: boolean): void {
+  if (push) books.push(book);
   scoutBookId = book.id;
   startBookId = book.id;
+  startPrefs[prefs.courseId] = { ...(startPrefs[prefs.courseId] ?? {}), bookId: book.id };
+  persist();
+}
+
+function scoutBookToOpen(): YardageBook | undefined {
+  const remembered = startPrefs[prefs.courseId]?.bookId;
+  const explicitNone = startBookId === null && remembered === null;
+  if (explicitNone) return undefined;
+  const id = startBookId ?? (remembered || null);
+  if (!id) return undefined;
+  return books.find((item) => item.id === id);
+}
+
+function startFreshScoutBook(): void {
+  rememberScoutBook(createBook(prefs.courseId, "My Yardage Book", books), true);
+  scoutEditId = null;
+  scoutRenameId = null;
+  scoutImportOpen = false;
+  const label = app().querySelector(".scout-bookname");
+  if (label) label.textContent = activeBook()?.name || "My Yardage Book";
+  if (screen === "scout") {
+    refreshScoutWork();
+    paintMapOverlays();
+  }
+}
+
+function openScout(): void {
+  const existing = scoutBookToOpen();
+  if (existing) rememberScoutBook(existing, false);
+  else rememberScoutBook(createBook(prefs.courseId, "My Yardage Book", books), true);
   scoutHole = 1;
   scoutTool = "pin";
   scoutKind = "carry";
@@ -6329,6 +6420,7 @@ function openScout(): void {
   scoutEditId = null;
   scoutMenu = null;
   scoutRenameId = null;
+  scoutImportOpen = false;
   scoutSheet = "auto";
   screen = "scout";
   stopGps();
@@ -6381,7 +6473,7 @@ function applyScoutSheet(): void {
       mode: settings.mapMode,
       demoDrag: false,
       fit: true,
-      frameTop: 168,
+      frameTop: 204,
       frameBottom: scoutFrameBottom(),
       view: "hole",
       pinEdit: false,
@@ -6405,6 +6497,10 @@ function renderScout(): void {
           <strong>Hole ${scoutHole}</strong>
           <button data-scout-step="1" aria-label="Next hole">›</button>
         </div>
+      </div>
+      <div class="scout-bookbar">
+        <button type="button" class="scout-bookname" data-act="scout-books">${esc(activeBook()?.name || "No Yardage Book")}</button>
+        <button type="button" class="scout-newbook" data-act="new-scout-book">+ New</button>
       </div>
       <div class="caddie-yards scout-yards" id="scout-yards"></div>
       <div class="scout-work ${scoutIsExpanded() ? "expanded" : ""}"></div>
@@ -6439,7 +6535,7 @@ function renderScout(): void {
     mode: settings.mapMode,
     demoDrag: false,
     fit: true,
-    frameTop: 168,
+    frameTop: 204,
     frameBottom: scoutFrameBottom(),
     view: "hole",
     pinEdit: false,
@@ -6550,26 +6646,28 @@ function hasSampleBook(): boolean {
 }
 
 function booksShareHtml(): string {
-  const courseBooks = booksForCourse(books, prefs.courseId);
+  const book = activeBook();
   const sample = prefs.courseId === SAMPLE_COURSE_ID && !hasSampleBook() ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : "";
-  return `${sample}${courseBooks.map((book) => `<div class="plan-card">
+  const card = book ? `<div class="plan-card" data-active-book="${esc(book.id)}">
       <strong>${esc(book.name)}</strong>
       ${scoutRenameId === book.id ? `<input class="scout-input" data-rename-input="${esc(book.id)}" value="${esc(book.name)}" />` : ""}
       <div class="book-actions">
-        <button data-open-book="${esc(book.id)}">Open</button>
-        <button data-dup-book="${esc(book.id)}">Duplicate</button>
         <button data-share-book="${esc(book.id)}">Share / Export</button>
         <button data-rename-book="${esc(book.id)}">Rename</button>
+        <button data-dup-book="${esc(book.id)}">Duplicate</button>
         <button class="book-delete" data-delete-book="${esc(book.id)}">Delete</button>
       </div>
-    </div>`).join("")}
-    <input class="scout-input" data-new-book-name value="${esc(scoutNewName)}" placeholder="New book name" />
+    </div>` : "";
+  const importer = scoutImportOpen ? `<textarea class="scout-input scout-import" data-import-text placeholder="Paste a shared book"></textarea>` : "";
+  return `<input class="scout-input" data-new-book-name value="${esc(scoutNewName)}" placeholder="New book name" />
     <div class="book-actions">
       <button data-act="new-book">New book</button>
       <button data-act="import-book">Import</button>
     </div>
-    <textarea class="scout-input scout-import" data-import-text placeholder="Paste a shared book"></textarea>
-    <input id="book-file" type="file" accept="application/json,.json" hidden />`;
+    ${importer}
+    <input id="book-file" type="file" accept="application/json,.json" hidden />
+    ${sample}
+    ${card}`;
 }
 
 function goScoutHole(next: number): void {
@@ -6607,10 +6705,21 @@ function saveScoutPinAtTarget(): void {
 function bindScout(): void {
   app().querySelector("[data-act=exit-scout]")?.addEventListener("click", () => {
     scoutRenameId = null;
+    scoutImportOpen = false;
     scoutSheet = "auto";
     screen = "setup";
     render();
   });
+  app().querySelector("[data-act=scout-books]")?.addEventListener("click", () => {
+    scoutTool = "books";
+    scoutMenu = null;
+    scoutSheet = "auto";
+    scoutEditId = null;
+    refreshScoutWork();
+    applyScoutSheet();
+    paintMapOverlays();
+  });
+  app().querySelector("[data-act=new-scout-book]")?.addEventListener("click", () => startFreshScoutBook());
   app().querySelectorAll<HTMLElement>("[data-scout-step]").forEach((el) => {
     el.addEventListener("click", () => goScoutHole(scoutHole + Number(el.dataset.scoutStep || 0)));
   });
@@ -6746,18 +6855,25 @@ function bindScoutWork(): void {
   });
   app().querySelector("[data-act=new-book]")?.addEventListener("click", () => {
     const book = createBook(prefs.courseId, scoutNewName.trim() || "Yardage Book", books);
-    books.push(book);
-    scoutBookId = book.id;
+    rememberScoutBook(book, true);
     scoutNewName = "";
-    persist();
+    scoutImportOpen = false;
     refreshScoutWork();
     scoutEditId = null;
     paintMapOverlays();
+    const label = app().querySelector(".scout-bookname");
+    if (label) label.textContent = book.name;
   });
   app().querySelector("[data-act=import-book]")?.addEventListener("click", () => {
     const pasted = app().querySelector<HTMLTextAreaElement>("[data-import-text]")?.value.trim();
     if (pasted) {
       importBookText(pasted);
+      scoutImportOpen = false;
+      return;
+    }
+    if (!scoutImportOpen) {
+      scoutImportOpen = true;
+      refreshScoutWork();
       return;
     }
     document.getElementById("book-file")?.click();
@@ -6824,11 +6940,11 @@ function bindScoutWork(): void {
           books = forgotten.books;
           scoutEditId = null;
           scoutRenameId = null;
-          if (scoutBookId === id) scoutBookId = forgotten.nextId;
-          if (startBookId === id) startBookId = forgotten.nextId;
+          if (scoutBookId === id) scoutBookId = null;
+          if (startBookId === id) startBookId = null;
           if (active?.bookId === id) active.bookId = null;
           if (forgotten.courseId && startPrefs[forgotten.courseId]?.bookId === id) {
-            startPrefs[forgotten.courseId] = { ...startPrefs[forgotten.courseId], bookId: forgotten.nextId };
+            startPrefs[forgotten.courseId] = { ...startPrefs[forgotten.courseId], bookId: null };
           }
           persist();
           refreshScoutWork();

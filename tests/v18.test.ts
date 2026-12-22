@@ -261,8 +261,8 @@ describe("fairway yardage-preserving spread", () => {
 
 describe("V1.8 shell and lag backlog", () => {
   it("bumps the service worker shell cache to v13", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v17/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v17/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v18/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v18/);
   });
 
   it("keeps the expanded lag plot on the active bucket and resets lag state", () => {

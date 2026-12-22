@@ -38,7 +38,7 @@ describe("yardage book delete", () => {
     assert.match(app, /title: "Delete Yardage Book\?"/);
     assert.match(
       app,
-      /const forgotten = forgetBook\(books, id\);[\s\S]*scoutEditId = null;[\s\S]*scoutRenameId = null;[\s\S]*scoutBookId = forgotten\.nextId;[\s\S]*startBookId = forgotten\.nextId;[\s\S]*active\.bookId = null;[\s\S]*paintMapOverlays\(\)/,
+      /const forgotten = forgetBook\(books, id\);[\s\S]*scoutEditId = null;[\s\S]*scoutRenameId = null;[\s\S]*if \(scoutBookId === id\) scoutBookId = null;[\s\S]*if \(startBookId === id\) startBookId = null;[\s\S]*active\.bookId = null;[\s\S]*bookId: null[\s\S]*paintMapOverlays\(\)/,
     );
     assert.match(readFileSync("src/styles.css", "utf8"), /\.book-actions \.book-delete/);
   });
