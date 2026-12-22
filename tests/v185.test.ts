@@ -127,11 +127,10 @@ describe("Talon V1.8.5 scout books and round menu", () => {
   const app = readFileSync("src/app.ts", "utf8");
   const css = readFileSync("src/styles.css", "utf8");
 
-  it("shows the active book and a new-book control in the scout header", () => {
-    assert.match(app, /class="scout-bookbar"/);
-    assert.match(app, /data-act="scout-books"/);
-    assert.match(app, /data-act="new-scout-book">\+ New/);
-    assert.match(app, /startFreshScoutBook\(\)/);
+  it("shows the active book in the scout header without a new-book control", () => {
+    assert.match(app, /class="scout-bar"/);
+    assert.match(app, /data-act="scout-gear"/);
+    assert.doesNotMatch(app, /data-act="new-scout-book">\+ New/);
     const open = app.match(/function openScout\(\): void \{[\s\S]*?\n\}/);
     assert.ok(open);
     assert.match(open[0], /scoutBookToOpen\(\)/);
@@ -139,37 +138,33 @@ describe("Talon V1.8.5 scout books and round menu", () => {
     assert.match(app, /startBookId === null && remembered === null/);
   });
 
-  it("lists only the open book and hides the paste box until Import", () => {
-    const books = app.match(/function booksShareHtml\(\): string \{[\s\S]*?\n\}/);
+  it("lists course books in the scout gear sheet and imports without overwriting", () => {
+    const books = app.match(/function scoutGearHtml\(\): string \{[\s\S]*?\n\}/);
     assert.ok(books);
-    assert.match(books[0], /activeBook\(\)/);
-    assert.match(books[0], /Share \/ Export/);
-    assert.match(books[0], /scoutImportOpen \?/);
-    assert.doesNotMatch(books[0], /courseBooks\.map/);
-    assert.doesNotMatch(books[0], /Other Books/);
-    assert.match(app, /if \(scoutBookId === id\) scoutBookId = null/);
+    assert.match(books[0], /Share \/ Export Book/);
+    assert.match(books[0], /Import Book/);
+    assert.doesNotMatch(books[0], /\+ New Book/);
+    assert.match(app, /item\.courseId === prefs\.courseId/);
   });
 
-  it("restores the gear and the styled round menu on both HUDs", () => {
-    assert.match(app, /class="caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">\$\{GEAR\}/);
-    assert.match(app, /class="caddie-menu" data-act="round-menu" aria-label="Round menu">\$\{GEAR\}/);
+  it("restores the gear and the styled round menu", () => {
+    assert.match(app, /class="live-gear caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">\$\{GEAR\}/);
     assert.match(app, /class="round-menu-card"/);
     assert.match(app, /class="menu-end" data-act="finish-round">End Round/);
-    assert.match(app, /Switch to Standard HUD/);
-    assert.match(app, /Switch to Caddie HUD/);
+    assert.match(app, /Switch \/ Manage Yardage Book/);
+    assert.doesNotMatch(app, /Switch to Caddie HUD/);
     assert.match(css, /\.round-menu \.menu-end/);
     assert.match(css, /#e11d48/);
     assert.doesNotMatch(app, /class="menu-row" data-act="finish-round"/);
   });
 
-  it("keeps the upper-left target card on the standard HUD and the aim card off it", () => {
+  it("shows one target drag card on the unified live map", () => {
     assert.match(app, /function aimCardVisible\(\): boolean/);
-    assert.match(app, /return screen === "hole" && caddieOn\(\)/);
+    assert.match(app, /return screen === "hole" && !holeScoreOpen && !planOpen/);
     assert.match(app, /aimCardVisible\(\) && aimPointLive && aimFrom && aimPin/);
-    assert.match(app, /<div class="lbl">TO GREEN<\/div>/);
-    assert.match(app, /holeStrokes\(hs\) <= 0 \? " hidden"/);
-    assert.match(css, /:has\(#hole-score-pill:not\(\[hidden\]\)\) #target-card \.target-card \{ top: 52px; \}/);
-    assert.match(app, /sheetCoversCard/);
+    assert.match(app, /TO PIN/);
+    assert.match(app, /TARGET/);
+    assert.doesNotMatch(app, /<div class="lbl">TO GREEN<\/div>/);
   });
 
   it("drops hole labels from the expanded dispersion plots", () => {
@@ -238,17 +233,17 @@ describe("Talon V1.8.5 scout review fixes", () => {
   });
 
   it("keeps the scout header book name in step with the open book", () => {
-    const fn = app.slice(app.indexOf("function refreshScoutWork"), app.indexOf("function scoutBodyHtml"));
+    const fn = app.slice(app.indexOf("function refreshScoutWork"), app.indexOf("function goScoutHole"));
     assert.match(fn, /querySelector\("\.scout-bookname"\)/);
     assert.match(fn, /book\?\.name \|\| "No Yardage Book"/);
     assert.match(map, /if \(this\.pinchDist > 0 && d > 0\)/);
-    assert.match(app, /\.target-card, \.scout-bookbar/);
+    assert.match(app, /\.hero-yards, \.live-bar/);
   });
 });
 
 describe("Talon V1.8.5 shell", () => {
   it("bumps the service worker shell cache to v18", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v18/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v18/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
   });
 });

@@ -55,8 +55,39 @@ export function installKeyboardAvoidance(): void {
     const shouldScroll = scrollAfterFocus;
     scrollAfterFocus = false;
     applyKeyboard(shouldScroll);
+    lockComposerViewport();
   });
-  window.visualViewport?.addEventListener("scroll", () => applyKeyboard(false));
-  window.addEventListener("resize", () => applyKeyboard(false));
+  window.visualViewport?.addEventListener("scroll", () => {
+    applyKeyboard(false);
+    lockComposerViewport();
+  });
+  window.addEventListener("resize", () => {
+    applyKeyboard(false);
+    lockComposerViewport();
+  });
   applyKeyboard(false);
+}
+
+export function lockComposerViewport(): void {
+  const root = document.documentElement;
+  const vv = window.visualViewport;
+  const composer = document.querySelector(".scout-composer");
+  if (!composer || !vv) {
+    document.body.style.overflow = "";
+    root.style.removeProperty("--vv-top");
+    return;
+  }
+  if (keyboardOpen() && vv.scale <= 1.01) {
+    let inset = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+    if (inset < 120 && standalone) inset = Math.round(Math.min(window.innerHeight * 0.46, 340));
+    const visibleHeight = keyboardVisibleHeight(vv.height, window.innerHeight, inset);
+    root.style.setProperty("--vvh", `${Math.round(visibleHeight)}px`);
+  } else {
+    root.style.setProperty("--vvh", `${Math.round(window.innerHeight)}px`);
+  }
+  root.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
+  document.body.style.overflow = "hidden";
 }

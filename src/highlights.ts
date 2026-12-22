@@ -18,6 +18,7 @@ export interface HighlightShot {
 }
 
 function holeStrokes(h: HoleScore): number {
+  if (h.card?.saved) return Math.max(0, h.card.strokes);
   const swings = h.shots.filter((s) => !s.putt).length;
   const penalties = h.shots.reduce((sum, s) => sum + (s.penalty ?? 0), 0);
   return swings + h.putts + penalties;

@@ -55,6 +55,7 @@ function holeSample(hole: HoleData, tee: LatLng): { plan: HolePlan; pins: BookPi
     safeMiss: safe,
     safeMissNote: safe === "Short" ? `Lay up short of ${hazard} and leave a full wedge` : `Miss ${safe === "L" ? "left" : "right"}, away from ${hazard}`,
     greenNote: GREEN_NOTES[(hole.number - 1) % GREEN_NOTES.length],
+    notes: "Play to the fat side and leave the next shot below the hole.",
   };
   const pins: BookPin[] = [
     { id: `sample-h${hole.number}-carry`, hole: hole.number, kind: "carry", at: landing, note: `Carry ${hazard}, ${carryYd} yd` },

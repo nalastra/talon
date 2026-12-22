@@ -98,7 +98,7 @@ describe("single-shot replay timing", () => {
 
 describe("shell cache", () => {
   it("bumps the service worker shell cache to v13", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v18/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v18/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
   });
 });

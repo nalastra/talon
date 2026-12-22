@@ -17,6 +17,7 @@ export interface HolePlan {
   safeMiss: SafeMiss;
   safeMissNote: string;
   greenNote: string;
+  notes: string;
 }
 
 export interface YardageBook {
@@ -50,6 +51,7 @@ export const emptyPlan = (): HolePlan => ({
   safeMiss: "",
   safeMissNote: "",
   greenNote: "",
+  notes: "",
 });
 
 export function planFor(book: YardageBook | null | undefined, hole: number): HolePlan {
@@ -66,7 +68,7 @@ export function holesCovered(book: YardageBook): number {
   for (const pin of book.pins) holes.add(pin.hole);
   for (const key of Object.keys(book.plans)) {
     const plan = book.plans[key];
-    if (plan && (plan.teeTarget || plan.greenNote || plan.safeMiss || plan.safeMissNote || plan.teeTargetNote)) {
+    if (plan && (plan.teeTarget || plan.greenNote || plan.safeMiss || plan.safeMissNote || plan.teeTargetNote || plan.notes)) {
       holes.add(Number(key));
     }
   }
@@ -175,7 +177,7 @@ export function sharePayload(book: YardageBook): SharePayload {
       name: book.name,
       courseId: book.courseId,
       pins: book.pins.map((pin) => ({ ...pin, at: { ...pin.at } })),
-      plans: Object.fromEntries(Object.entries(book.plans).map(([hole, plan]) => [hole, { ...plan }])),
+      plans: Object.fromEntries(Object.entries(book.plans).map(([hole, plan]) => [hole, { ...emptyPlan(), ...plan, notes: plan.notes || "" }])),
     },
   };
 }
@@ -210,6 +212,7 @@ function sanitizePlans(plans: unknown): Record<string, HolePlan> {
       safeMiss: miss === "L" || miss === "R" || miss === "Short" || miss === "Long" ? miss : "",
       safeMissNote: boundText(value.safeMissNote),
       greenNote: boundText(value.greenNote),
+      notes: boundText(value.notes, 240),
     };
   }
   return out;
@@ -288,7 +291,11 @@ export function loadBooks(): YardageBook[] {
     const raw = localStorage.getItem(BOOKS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as YardageBook[];
-    return Array.isArray(parsed) ? parsed.filter((book) => book && book.id && book.courseId) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((book) => book && book.id && book.courseId).map((book) => ({
+      ...book,
+      plans: Object.fromEntries(Object.entries(book.plans ?? {}).map(([hole, plan]) => [hole, { ...emptyPlan(), ...plan, notes: typeof plan?.notes === "string" ? plan.notes : "" }])),
+    }));
   } catch {
     return [];
   }

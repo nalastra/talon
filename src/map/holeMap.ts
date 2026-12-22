@@ -381,6 +381,9 @@ export class HoleMap {
   getTarget(): LatLng | null {
     return this.target;
   }
+  draggingTarget(): boolean {
+    return this.dragging === "target";
+  }
   getPlayer(): LatLng | null {
     return this.player;
   }
@@ -1513,8 +1516,8 @@ export class HoleMap {
     const s = this.toScreen(mark);
     const label = `${this.puttFeet(mark)} ft`;
     this.ctx.font = "800 12px -apple-system, sans-serif";
-    const w = this.ctx.measureText(label).width + 14;
-    return { x: s.x + 10, y: s.y - 24, w, h: 22 };
+    const w = Math.max(44, this.ctx.measureText(label).width + 16);
+    return { x: s.x + 14, y: s.y - 28, w, h: 28 };
   }
 
   private hitPuttPill(pt: { x: number; y: number }, index: number): boolean {
@@ -2102,27 +2105,26 @@ export class HoleMap {
     ctx.lineTo(q.x, q.y);
     ctx.strokeStyle = holed ? "#F5B73B" : "rgba(245,248,251,0.92)";
     ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
     ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   private drawPuttDot(p: LatLng, selected = false, index = 0): void {
     const s = this.toScreen(p);
     const ctx = this.ctx;
     ctx.beginPath();
-    ctx.arc(s.x, s.y, selected ? 7 : 5, 0, Math.PI * 2);
-    ctx.fillStyle = selected ? "#2DD4BF" : "#F5F8FB";
+    ctx.arc(s.x, s.y, 11, 0, Math.PI * 2);
+    ctx.fillStyle = "#2DD4BF";
     ctx.fill();
-    if (selected) {
-      ctx.strokeStyle = "#F5F8FB";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-    ctx.font = "800 10px -apple-system, sans-serif";
-    ctx.fillStyle = "#F5F8FB";
+    ctx.strokeStyle = "#F5F8FB";
+    ctx.lineWidth = selected ? 2.5 : 2;
+    ctx.stroke();
+    ctx.font = "800 11px -apple-system, sans-serif";
+    ctx.fillStyle = "#04150B";
     ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    ctx.textAlign = "right";
-    ctx.fillText(`P${index + 1}`, s.x - 8, s.y + 4);
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(index + 1), s.x, s.y + 0.5);
   }
 
   private drawPuttRings(): void {
@@ -2151,24 +2153,24 @@ export class HoleMap {
     this.puttMarks[this.selectedPutt] = this.clampPutt(this.getCenter());
   }
 
-  private drawFeetPill(p: LatLng, feet: number, close: boolean, dragging = false): void {
+  private drawFeetPill(p: LatLng, feet: number, _close: boolean, dragging = false): void {
     const s = this.toScreen(p);
     const ctx = this.ctx;
     const label = `${feet} ft`;
     ctx.font = "800 12px -apple-system, sans-serif";
-    const w = ctx.measureText(label).width + 14;
-    const x = s.x + 10;
-    const y = s.y - 12;
-    ctx.fillStyle = dragging ? "rgba(17,24,34,0.98)" : "rgba(17,24,34,0.91)";
-    ctx.strokeStyle = dragging ? "#2DD4BF" : close ? "#F5B73B" : "rgba(255,255,255,0.2)";
+    const w = Math.max(44, ctx.measureText(label).width + 16);
+    const x = s.x + 14;
+    const y = s.y - 14;
+    ctx.fillStyle = "#111822";
+    ctx.strokeStyle = dragging ? "#2DD4BF" : "rgba(255,255,255,0.16)";
     ctx.lineWidth = dragging ? 1.6 : 1;
-    roundRect(ctx, x, y - 12, w, 22, 8);
+    roundRect(ctx, x, y - 14, w, 28, 8);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = close ? "#F5B73B" : "#F5F8FB";
-    ctx.textAlign = "left";
+    ctx.fillStyle = "#F5F8FB";
+    ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, x + 7, y);
+    ctx.fillText(label, x + w / 2, y);
   }
 
   private applyAdjustShot(): void {
@@ -2788,6 +2790,7 @@ export class HoleMap {
     const s = this.toScreen(pin);
     this.canvas.dataset.pin = `${Math.round(s.x)},${Math.round(s.y)}`;
     this.canvas.dataset.pinLl = `${pin.lat},${pin.lng}`;
+    this.canvas.dataset.targetDrag = this.dragging === "target" ? "1" : "0";
   }
 
   private drawApproachReticle(target: LatLng): void {

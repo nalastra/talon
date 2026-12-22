@@ -30,6 +30,7 @@ function swingsOf(h: HoleScore): Shot[] {
 }
 
 function holeStrokes(h: HoleScore): number {
+  if (h.card?.saved) return Math.max(0, h.card.strokes);
   const penalties = h.shots.reduce((a, s) => a + (s.penalty ?? 0), 0);
   return swingsOf(h).length + h.putts + penalties;
 }

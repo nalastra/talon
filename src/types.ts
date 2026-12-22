@@ -27,7 +27,8 @@ export type Screen =
   | "shots"
   | "start"
   | "scout"
-  | "profiles";
+  | "profiles"
+  | "books";
 
 export interface TeeSet {
   id: string;
@@ -129,6 +130,22 @@ export interface Shot {
   lieLocked?: boolean;
 }
 
+export type FairwayResult = "" | "L" | "Hit" | "R";
+
+export interface HoleCard {
+  strokes: number;
+  putts: number;
+  penalties: number;
+  fairway: FairwayResult;
+  gir: boolean | null;
+  strokesManual: boolean;
+  puttsManual: boolean;
+  penaltiesManual: boolean;
+  fairwayManual: boolean;
+  girManual: boolean;
+  saved: boolean;
+}
+
 export interface HoleScore {
   number: number;
   par: number;
@@ -136,6 +153,7 @@ export interface HoleScore {
   putts: number;
   pin: LatLng;
   holed: boolean;
+  card?: HoleCard;
 }
 
 export interface Round {

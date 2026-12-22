@@ -1,6 +1,7 @@
 import type { HoleScore, Round } from "./types";
 
 export function holeStrokeTotal(hole: HoleScore): number {
+  if (hole.card?.saved) return Math.max(0, hole.card.strokes);
   const penalties = hole.shots.reduce((sum, shot) => sum + (shot.penalty ?? 0), 0);
   return hole.shots.filter((shot) => !shot.putt).length + hole.putts + penalties;
 }

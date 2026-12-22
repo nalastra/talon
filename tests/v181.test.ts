@@ -62,18 +62,17 @@ describe("Talon V1.8.1 scout and review backlog", () => {
   it("ships the scout redesign, overlay reuse, and round reset", () => {
     const app = readFileSync("src/app.ts", "utf8");
     assert.match(app, /\+ Drop Pin at Target/);
-    assert.match(app, /data-scout-panel="edit"/);
-    assert.match(app, /data-scout-panel="drop"/);
+    assert.match(app, /scout-composer/);
     assert.match(app, /data-act="delete-pin"/);
-    assert.match(app, /Edit · \$\{esc\(pinChipLabel/);
+    assert.match(app, /Pin · \$\{yards\}/);
     assert.match(app, /scoutTap: false/);
     assert.doesNotMatch(app, /crosshairAt/);
     assert.match(app, /querySelector<HTMLElement>\(`\.book-pin\[data-pin-id=/);
     assert.match(app, /insertSwingBeforePutts\(hs\.shots, shot\)/);
-    assert.match(app, /caddieOn\(\) \? "\+ Shot" : "\+ SHOT"/);
-    assert.match(app, /function finishRound\(\): void \{[\s\S]*roundMenu = false;[\s\S]*shotSheet = false;[\s\S]*shotWaitMap = false;[\s\S]*planOpen = false;[\s\S]*caddiePinSet = false;[\s\S]*undoShot = null;/);
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v18/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v18/);
+    assert.match(app, /\+ Track Shot/);
+    assert.match(app, /function finishRound\(\): void \{[\s\S]*roundMenu = false;[\s\S]*shotSheet = false;[\s\S]*shotWaitMap = false;[\s\S]*planOpen = false;[\s\S]*undoShot = null;/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v19/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v19/);
     assert.match(readFileSync("src/keyboard.ts", "utf8"), /visualViewport/);
     assert.match(readFileSync("src/styles.css", "utf8"), /--kb-inset/);
   });

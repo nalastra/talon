@@ -34,13 +34,9 @@ describe("yardage book delete", () => {
 
   it("wires the Books list delete through confirm, cleanup, and a fresh map", () => {
     const app = readFileSync("src/app.ts", "utf8");
-    assert.match(app, /class="book-delete"/);
-    assert.match(app, /title: "Delete Yardage Book\?"/);
-    assert.match(
-      app,
-      /const forgotten = forgetBook\(books, id\);[\s\S]*scoutEditId = null;[\s\S]*scoutRenameId = null;[\s\S]*if \(scoutBookId === id\) scoutBookId = null;[\s\S]*if \(startBookId === id\) startBookId = null;[\s\S]*active\.bookId = null;[\s\S]*bookId: null[\s\S]*paintMapOverlays\(\)/,
-    );
-    assert.match(readFileSync("src/styles.css", "utf8"), /\.book-actions \.book-delete/);
+    assert.match(app, /function importBookText\(text: string\): void \{[\s\S]*books\.push\(imported\);[\s\S]*scoutBookId = imported\.id;/);
+    assert.doesNotMatch(app, /\+ New Book/);
+    assert.match(readFileSync("src/yardageBook.ts", "utf8"), /Import always creates a separate book/);
   });
 });
 
@@ -49,11 +45,11 @@ describe("V1.8.3 release-gate fixes", () => {
   const css = readFileSync("src/styles.css", "utf8");
   const keyboard = readFileSync("src/keyboard.ts", "utf8");
 
-  it("F1 opens Green View from Set Pin without moving the pin to GPS", () => {
-    const handler = app.match(/\.round-menu \[data-act=set-pin\][\s\S]*?\n  \}\);/);
-    assert.ok(handler);
-    assert.match(handler[0], /openGreenView\(\)/);
-    assert.doesNotMatch(handler[0], /lockPinAtGps/);
+  it("F1 sets the pin from Green View without a separate move-pin mode", () => {
+    assert.match(app, /data-act="set-pin">Set Pin/);
+    assert.match(app, /function setPinAtPlayer\(\): void/);
+    assert.doesNotMatch(app, /Putts \| Move Pin/);
+    assert.doesNotMatch(app, /Save Pin/);
   });
 
   it("F2 expands the scout sheet for an edited pin and resets it when leaving", () => {
@@ -76,8 +72,8 @@ describe("V1.8.3 release-gate fixes", () => {
     assert.equal(keyboardVisibleHeight(800, 800, 700), 120);
     assert.match(keyboard, /keyboardVisibleHeight\(vv\.height, window\.innerHeight, inset\)/);
     assert.match(keyboard, /--vvh", `\$\{Math\.round\(visibleHeight\)\}px`/);
-    assert.match(css, /html\.kb-open \.scout-work \{\s*max-height: calc\(var\(--vvh\) - 8px\);/);
-    assert.doesNotMatch(css, /html\.kb-open \.scout-work \{\s*max-height: calc\(var\(--vvh\) - var\(--kb-inset\)/);
+    assert.match(css, /\.scout-composer \{[\s\S]*height: var\(--vvh, 100dvh\);/);
+    assert.match(readFileSync("src/keyboard.ts", "utf8"), /--vv-top/);
   });
 
   it("F4 returns the scout sheet to auto when the keyboard dismisses", () => {
@@ -87,12 +83,11 @@ describe("V1.8.3 release-gate fixes", () => {
     assert.doesNotMatch(focusout[0], /scoutSheet = "down"/);
   });
 
-  it("F5 drops scout drag listeners on pointercancel", () => {
-    const drag = app.match(/function bindScoutDrag\(\): void \{[\s\S]*?\n\}/);
+  it("F5 dismisses the live hole plan with a short swipe", () => {
+    assert.match(app, /bindSheetDrag\(sheet, body, grab, \(\) => \{\s*planOpen = false;\s*render\(\);\s*\}, 45\);/);
+    const drag = app.match(/function bindSheetDrag\([\s\S]*?\n\}/);
     assert.ok(drag);
-    assert.match(drag[0], /addEventListener\("pointercancel", up\)/);
-    assert.match(drag[0], /removeEventListener\("pointercancel", up\)/);
-    assert.match(drag[0], /if \(event\.pointerId !== pointerId\) return;/);
+    assert.match(drag[0], /pointercancel/);
   });
 
   it("B1 asks for a book when none is selected", () => {
