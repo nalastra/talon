@@ -131,7 +131,7 @@ import type {
 import { fetchWind, windArrow } from "./wind";
 
 const GEAR = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
-const GREEN_ICON = `<svg viewBox="0 0 48 48" width="32" height="32" aria-hidden="true"><path d="M10 30c2-10 8-16 16-17 7 1 12 6 13 14-1 6-6 10-13 10-7 0-13-3-16-7z" fill="rgba(45,212,191,0.16)" stroke="#2DD4BF" stroke-width="1.8"/><ellipse cx="24" cy="28" rx="3.2" ry="1.6" fill="#0D131A" stroke="#F5F8FB" stroke-width="1"/><path d="M24 27V14" stroke="#F5B73B" stroke-width="1.8"/><path d="M24 14h8l-2 3 2 3h-8z" fill="#F5B73B"/></svg>`;
+const GREEN_ICON = `<svg viewBox="0 0 48 48" width="28" height="28" aria-hidden="true"><path d="M18 38V11" stroke="#FFE14A" stroke-width="3.2" stroke-linecap="round"/><path d="M18 11h17l-4.2 6.2L35 23.4H18z" fill="#FFE14A"/></svg>`;
 const PLAN_ICON = `<svg class="plan-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4h9a2 2 0 0 1 2 2v14l-3-1.6L13 20l-3-1.6L7 20V6a2 2 0 0 1 1-2z"/><path d="M10 9h6M10 13h6"/></svg>`;
 const GEAR_ICO = {
   rename: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4l11-11-4-4L4 16v4z"/><path d="M13 7l4 4"/></svg>`,
@@ -598,8 +598,8 @@ function viewportHeight(): number {
     return Math.max(window.innerHeight, document.documentElement.clientHeight, 1);
   }
   const visual = window.visualViewport;
-  const visualBottom = visual ? visual.height + visual.offsetTop : 0;
-  return Math.max(window.innerHeight, document.documentElement.clientHeight, visualBottom, 1);
+  if (visual && visual.height > 1) return Math.max(1, visual.height + visual.offsetTop);
+  return Math.max(window.innerHeight, document.documentElement.clientHeight, 1);
 }
 
 function lockViewport(): void {
@@ -2416,7 +2416,7 @@ function roundSettingsHtml(): string {
       <div class="sheet-drag" data-sheet-drag>
         <div class="sheet-grab" aria-hidden="true"><i></i></div>
         <div class="sheet-head">
-          <button class="sheet-done" data-act="close-sheet" aria-label="Close Round & Settings">✕ Done</button>
+          <button class="sheet-done done-pill" data-act="close-sheet" aria-label="Close Round & Settings">Done</button>
           <div class="sheet-title">
             <strong>Round Settings</strong>
             <span>${esc(course().displayName)}</span>
@@ -3160,7 +3160,7 @@ function shotAdjustBarHtml(): string {
   return `<div class="shot-adjust-bar" role="toolbar" aria-label="Shot adjust">
     <button data-act="change-club">Change Club</button>
     <button class="danger-text" data-act="delete-shot">Delete</button>
-    <button class="shot-adjust-done" data-act="shot-adjust-done">Done</button>
+    <button class="shot-adjust-done done-pill" data-act="shot-adjust-done">Done</button>
   </div>`;
 }
 
@@ -3379,7 +3379,7 @@ function placeLoggedPutt(at?: LatLng): void {
   selectedPutt = greenPutts.length - 1;
   greenGpsNote = "";
   persistGreenPutts();
-  render();
+  refreshGreenPutts();
 }
 
 function playerSpot(): LatLng | null {
@@ -3398,7 +3398,7 @@ function addManualPutt(): void {
   selectedPutt = -1;
   persistGreenPutts();
   syncHoleCard(active.holes[active.currentHole - 1], holeData(), course());
-  render();
+  refreshGreenPutts();
 }
 
 function logGpsPutt(): void {
@@ -3411,7 +3411,7 @@ function logGpsPutt(): void {
   greenPutts.push(clampPuttToPolygon(at, holeData().greenPolygon));
   persistGreenPutts();
   syncHoleCard(active.holes[active.currentHole - 1], holeData(), course());
-  render();
+  refreshGreenPutts();
 }
 
 function undoLastPutt(): void {
@@ -3420,7 +3420,25 @@ function undoLastPutt(): void {
   selectedPutt = -1;
   persistGreenPutts();
   if (active) syncHoleCard(active.holes[active.currentHole - 1], holeData(), course());
-  render();
+  refreshGreenPutts();
+}
+
+function syncGpsPuttWidth(): void {
+  const stepper = app().querySelector<HTMLElement>(".putt-stepper");
+  const button = app().querySelector<HTMLElement>("[data-act=gps-putt]");
+  if (!stepper || !button) return;
+  button.style.width = `${stepper.offsetWidth}px`;
+}
+
+function refreshGreenPutts(): void {
+  if (!active || screen !== "green") return;
+  const putts = Math.max(active.holes[active.currentHole - 1].putts, greenPutts.length);
+  const label = app().querySelector(".putt-stepper strong");
+  if (label) label.textContent = `PUTTS ${putts}`;
+  syncGpsPuttWidth();
+  syncGreen();
+  paintGreenYards();
+  paintGreenSg();
 }
 
 function setPinAtPlayer(): void {
@@ -3476,17 +3494,17 @@ function renderGreenView(): void {
       </header>
       <div class="hero-yards" id="hero-yards"></div>
       <div id="green-gps-note" class="gps-warn" hidden></div>
-      ${viewOnly() ? "" : `<div class="green-dock v19">
-        <div class="row">
+      ${viewOnly() ? "" : `<button class="set-pin" data-act="set-pin">Set Pin</button>
+      <div class="green-dock v19">
+        <div class="row gps-row">
           <button data-act="gps-putt">GPS Putt</button>
         </div>
-        <div class="row">
+        <div class="row putt-row">
           <div class="putt-stepper">
             <button data-act="putt-minus" aria-label="Fewer putts">−</button>
             <strong>PUTTS ${putts}</strong>
             <button data-act="putt-plus" aria-label="More putts">+</button>
           </div>
-          <button class="set-pin" data-act="set-pin">Set Pin</button>
         </div>
       </div>`}
     </div>`;
@@ -3537,6 +3555,7 @@ function renderGreenView(): void {
     screen = "scorecard";
     render();
   });
+  syncGpsPuttWidth();
   app().querySelector("[data-act=gps-putt]")?.addEventListener("click", () => logGpsPutt());
   app().querySelector("[data-act=set-pin]")?.addEventListener("click", () => setPinAtPlayer());
   app().querySelector("[data-act=putt-minus]")?.addEventListener("click", () => undoLastPutt());
@@ -4491,7 +4510,7 @@ function summarySheetHtml(analytics: RoundAnalytics): string {
   return `<div class="drill-scrim" data-act="drill-close"></div>
     <section class="drill-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="drill-head">
-        <button class="drill-done" data-act="drill-close" aria-label="Done">✕ Done</button>
+        <button class="drill-done done-pill" data-act="drill-close" aria-label="Done">Done</button>
         <div class="drill-title"><strong>${esc(title)}</strong><span>${esc(sub)}</span></div>
         <div class="sheet-capsule-safe" aria-hidden="true"></div>
       </div>
@@ -5742,7 +5761,7 @@ function planDrawerHtml(): string {
     <section class="plan-sheet v19-plan" role="dialog" aria-label="Hole Plan">
       <div class="sheet-grabber" data-plan-drag aria-hidden="true"></div>
       <div class="plan-body">
-        <div class="plan-head"><div class="plan-title"><strong>Hole ${active?.currentHole ?? 1} Plan</strong>${book ? `<span class="plan-book"><span class="book-dot">●</span> ${esc(book.name)}</span>` : ""}</div><button class="sheet-done" data-act="close-plan">✕ Done</button></div>
+        <div class="plan-head"><div class="plan-title"><strong>Hole ${active?.currentHole ?? 1} Plan</strong>${book ? `<span class="plan-book"><span class="book-dot">●</span> ${esc(book.name)}</span>` : ""}</div><button class="sheet-done done-pill" data-act="close-plan">Done</button></div>
         <div class="plan-group">${sections || `<div class="plan-card"><strong>No notes for this hole</strong></div>`}</div>
       </div>
     </section>`;
@@ -5758,7 +5777,8 @@ function holeScoreSheetHtml(): string {
   return `<div class="score-scrim" data-act="close-score"></div>
     <section class="hole-score-sheet" role="dialog" aria-label="Hole Score">
       <div class="sheet-grabber" data-score-drag aria-hidden="true"></div>
-      <div class="plan-head score-head"><div class="score-title"><strong>Hole ${hs.number} · Par ${hs.par}</strong><span>${yards} yd · Score entry</span></div><button class="sheet-done" data-act="close-score">✕ Done</button></div>
+      <div class="plan-head score-head"><div class="score-title"><strong>Hole ${hs.number} · Par ${hs.par}</strong><span>${yards} yd · Score entry</span></div><button class="sheet-done done-pill" data-act="close-score">Done</button></div>
+      <div class="score-fields">
       <div class="score-card">
         <div class="lbl">STROKES <span class="score-badge">${badge}</span></div>
         <div class="score-step"><button data-score="strokes-minus" aria-label="Fewer strokes">−</button><strong>${card.strokes}</strong><button data-score="strokes-plus" aria-label="More strokes">+</button></div>
@@ -5774,6 +5794,7 @@ function holeScoreSheetHtml(): string {
       <div class="fair-gir ${par3 ? "par3" : ""}">
         ${par3 ? "" : `<div class="score-card"><div class="lbl">FAIRWAY</div><div class="seg-row">${(["L", "Hit", "R"] as const).map((item) => `<button class="${card.fairway === item ? "on" : ""}" data-fairway="${item}">${item}</button>`).join("")}</div></div>`}
         <div class="score-card"><div class="lbl">GIR</div><div class="seg-row"><button class="${card.gir === true ? "on" : ""}" data-gir="yes">Yes</button><button class="${card.gir === false ? "on" : ""}" data-gir="no">No</button></div></div>
+      </div>
       </div>
       <button class="save-next" data-act="save-score">${hs.number === 18 ? "Save & Finish Round" : "Save & Next Hole →"}</button>
     </section>`;
@@ -5928,7 +5949,7 @@ function aimCardVisible(): boolean {
 function calloutObstacles(host: HTMLElement): ScreenBox[] {
   const boxes: ScreenBox[] = [];
   const hostRect = host.getBoundingClientRect();
-  host.querySelectorAll<HTMLElement>(".hero-yards, .live-bar, .green-icon, .caddie-yards, .caddie-yard-stack, .fmb, .target-card, .scout-bookbar").forEach((card) => {
+  host.querySelectorAll<HTMLElement>(".hero-yards, .live-bar, .green-icon, .caddie-yards, .caddie-yard-stack, .fmb, .target-card, .scout-bookbar, .aim-card").forEach((card) => {
     const rect = card.getBoundingClientRect();
     if (rect.width < 8 || rect.height < 8) return;
     boxes.push({
@@ -6059,47 +6080,27 @@ function paintMapOverlays(): void {
 
 function paintAimCard(host: HTMLElement, aim: LatLng, toGreen: number, toTarget: number): void {
   if (!map) return;
-  const pt = map.project(aim);
   const card = ensureOverlay(host, ".aim-card", "aim-card");
   const scoutCard = screen === "scout";
   const greenLabel = formatYards(toGreen, settings.units);
   const targetLabel = formatYards(toTarget, settings.units);
   const aimPin = screen === "scout" ? scoutHoleData().pin : currentPin();
+  const aimFrom = screen === "scout" ? pinOrigin() : player;
   const showPlays = screen !== "scout" && !tournamentOn() && settings.playsLike && Boolean(wind);
-  const plays = showPlays && wind ? formatYards(playsLikeYards(toGreen, bearingDeg(aim, aimPin), wind.speedMph, wind.directionFromDeg), settings.units) : null;
-  const html = `<div class="aim-top"><span class="aim-k">TO PIN</span><strong>${greenLabel}</strong>${plays != null ? `<em>PLAYS ${plays}</em>` : ""}</div><i></i><div class="aim-bot"><span class="aim-k">TARGET</span><strong>${targetLabel}</strong></div>`;
+  const playsPin = showPlays && wind ? formatYards(playsLikeYards(toGreen, bearingDeg(aim, aimPin), wind.speedMph, wind.directionFromDeg), settings.units) : null;
+  const playsTarget = showPlays && wind && aimFrom ? formatYards(playsLikeYards(toTarget, bearingDeg(aimFrom, aim), wind.speedMph, wind.directionFromDeg), settings.units) : null;
+  const pinPlays = playsPin != null ? `<em>${playsPin}</em>` : "";
+  const targetPlays = playsTarget != null ? `<em>${playsTarget}</em>` : "";
+  const html = `<div class="aim-top"><span class="aim-k">TO PIN</span><div class="aim-num"><strong>${greenLabel}</strong>${pinPlays}</div></div><i></i><div class="aim-bot"><span class="aim-k">TARGET</span><div class="aim-num"><strong>${targetLabel}</strong>${targetPlays}</div></div>`;
   if (card.innerHTML !== html) card.innerHTML = html;
   const canvas = host.querySelector("canvas");
   const dragging = canvas?.dataset.targetDrag === "1" || Boolean(map?.draggingTarget());
   card.classList.toggle("scout-aim", scoutCard);
   card.classList.toggle("dragging", scoutCard && dragging);
-  const cardW = scoutCard ? Math.max(72, card.offsetWidth || 72) : 198;
-  const cardH = scoutCard ? Math.max(44, card.offsetHeight || 44) : 74;
-  const gap = 22;
-  const width = host.clientWidth || 500;
-  const height = host.clientHeight || 700;
-  const hostBox = host.getBoundingClientRect();
-  const shell = host.closest(".live-shell, .scout-screen") ?? host;
-  const blockers = [...shell.querySelectorAll<HTMLElement>(".book-pin .chip, .book-pin .dot, .hero-yards, .live-bar, .scout-bar, .green-icon")].map((node) => {
-    const box = node.getBoundingClientRect();
-    return { l: box.left - hostBox.left, t: box.top - hostBox.top, r: box.right - hostBox.left, b: box.bottom - hostBox.top };
-  });
-  const hits = (x: number, y: number) => blockers.some((pin) => !(x + cardW + 4 <= pin.l || x >= pin.r + 4 || y + cardH + 4 <= pin.t || y >= pin.b + 4));
-  const clampX = (x: number) => Math.max(8, Math.min(width - cardW - 8, x));
-  const clampY = (y: number) => Math.max(76, Math.min(height - cardH - 80, y));
-  const candidates = [
-    [pt.x + gap, pt.y - cardH / 2],
-    [pt.x - gap - cardW, pt.y - cardH / 2],
-    [pt.x + gap, pt.y + gap],
-    [pt.x - gap - cardW, pt.y + gap],
-    [pt.x + gap, pt.y - cardH - gap],
-    [pt.x - gap - cardW, pt.y - cardH - gap],
-    [pt.x - cardW / 2, pt.y + gap + 18],
-    [pt.x - cardW / 2, pt.y - cardH - gap - 18],
-  ].map(([x, y]) => [clampX(x), clampY(y)] as const);
-  const picked = candidates.find(([x, y]) => !hits(x, y)) ?? candidates[0];
-  card.style.left = `${Math.round(picked[0])}px`;
-  card.style.top = `${Math.round(picked[1])}px`;
+  card.style.left = "auto";
+  card.style.right = "12px";
+  card.style.top = "176px";
+  card.style.transform = "none";
   host.classList.toggle("pins-dim", canvas?.dataset.targetDrag === "1");
 }
 
@@ -6578,7 +6579,7 @@ function scoutComposerHtml(): string {
     </div>`;
   }
   return `<div class="scout-composer" role="dialog" aria-label="Hole Plan">
-    <header><button data-act="close-composer">‹ Map</button><div><strong>Hole ${scoutHole} Plan</strong><span>${esc(book?.name || "Yardage Book")} · ${saved}</span></div><button class="done-pill" data-act="close-composer">Done</button></header>
+    <header class="plan-only"><div><strong>Hole ${scoutHole} Plan</strong><span>${esc(book?.name || "Yardage Book")} · ${saved}</span></div><button class="done-pill" data-act="close-composer">Done</button></header>
     <label>TEE TARGET</label>
     <input class="tee-narrow" data-plan="teeTarget" value="${esc(plan.teeTarget)}"${lock} />
     <label>SAFE MISS</label>
@@ -6598,7 +6599,7 @@ function scoutGearHtml(): string {
   const row = (act: string, icon: string, title: string, sub = "", disabled = false) =>
     `<button class="gear-row" data-act="${act}"${disabled ? " disabled" : ""}><span class="gear-ico">${icon}</span><span class="gear-copy"><strong>${title}</strong>${sub ? `<small>${sub}</small>` : ""}</span><span class="gear-chev" aria-hidden="true">›</span></button>`;
   return `<div class="scout-gear-sheet" role="dialog" aria-label="Yardage Book">
-    <div class="gear-head"><button data-act="close-gear">✕ Done</button><div class="gear-title"><strong>Yardage Book</strong><span>${book ? `${esc(book.name)} · ${esc(courseName)}` : esc(courseName)}</span></div></div>
+    <div class="gear-head"><button class="done-pill" data-act="close-gear">Done</button><div class="gear-title"><strong>Yardage Book</strong><span>${book ? `${esc(book.name)} · ${esc(courseName)}` : esc(courseName)}</span></div></div>
     <div class="gear-body">
       <div class="gear-card"><div class="lbl"><span>ACTIVE BOOK</span><small>${book ? `${esc(book.name)} · ${pinCount(book)} pins` : ""}</small></div>
         ${row("rename-book", GEAR_ICO.rename, "Rename Book", "", Boolean(book?.shared))}
@@ -6609,8 +6610,15 @@ function scoutGearHtml(): string {
         ${row("pin-sheet", GEAR_ICO.sheet, "18-Hole Pin Sheet", "Optional · Tap to edit")}
         <div class="gear-row map-style-row"><span class="gear-ico">${GEAR_ICO.map}</span><span class="gear-copy"><strong>Map Style</strong></span><div class="map-seg" role="group" aria-label="Map Style"><button class="${settings.mapMode === "sat" ? "on" : ""}" data-act="map-sat">Satellite</button><button class="${settings.mapMode === "vec" ? "on" : ""}" data-act="map-vec">Vector</button></div></div>
       </div>
-      ${scoutMenu === "sheet" ? pinSheetHtml() : ""}
     </div>
+  </div>`;
+}
+
+function pinSheetScreenHtml(): string {
+  const book = activeBook();
+  return `<div class="scout-composer pin-sheet-screen" role="dialog" aria-label="18-Hole Pin Sheet">
+    <header class="plan-only"><button data-act="pin-sheet-back">‹ Settings</button><div><strong>18-Hole Pin Sheet</strong><span>${esc(book?.name || "Yardage Book")}</span></div></header>
+    ${pinSheetHtml()}
   </div>`;
 }
 
@@ -6664,7 +6672,7 @@ function renderScout(): void {
         </div>
       </div>
       ${scoutComposer ? scoutComposerHtml() : ""}
-      ${scoutGear ? scoutGearHtml() : ""}
+      ${scoutGear && scoutMenu === "sheet" ? pinSheetScreenHtml() : scoutGear ? scoutGearHtml() : ""}
     </div>`;
   updateScoutYards();
   const canvas = document.getElementById("hole-canvas") as HTMLCanvasElement;
@@ -6874,7 +6882,11 @@ function bindScoutGear(): void {
   });
   app().querySelector("[data-act=dup-active]")?.addEventListener("click", () => duplicateActiveBook());
   app().querySelector("[data-act=pin-sheet]")?.addEventListener("click", () => {
-    scoutMenu = scoutMenu === "sheet" ? null : "sheet";
+    scoutMenu = "sheet";
+    render();
+  });
+  app().querySelector("[data-act=pin-sheet-back]")?.addEventListener("click", () => {
+    scoutMenu = null;
     render();
   });
   app().querySelectorAll<HTMLElement>("[data-scout-hole]").forEach((el) => {

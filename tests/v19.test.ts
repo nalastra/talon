@@ -196,8 +196,8 @@ describe("Talon V1.9 scout and rounds", () => {
     assert.doesNotMatch(app, /Replay Builder/);
     assert.doesNotMatch(app, /data-act="builder"/);
     assert.match(css, /\.rounds-screen \.rounds-head \{ min-height: 168px; \}/);
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v21/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v21/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v22/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v22/);
   });
 
   it("matches the approved live, drag, plan, and scout graphics", () => {
@@ -284,7 +284,8 @@ describe("V1.9 ship fixes", () => {
     assert.match(app, /function undoLastPutt\(\): void \{\n  if \(!active \|\| viewOnly\(\) \|\| !greenPutts\.length\) return;/);
     assert.match(app, /data-act=hole-score[\s\S]*if \(viewOnly\(\)\) return;/);
     assert.match(app, /function bindHoleScore\(\): void \{\n  if \(viewOnly\(\)\) return;/);
-    assert.match(app, /viewOnly\(\) \? "" : `<div class="green-dock v19">/);
+    assert.match(app, /viewOnly\(\) \? "" : `<button class="set-pin" data-act="set-pin">Set Pin<\/button>/);
+    assert.match(app, /<div class="green-dock v19">/);
     assert.match(app, /data-act="putt-minus"[\s\S]*undoLastPutt\(\)/);
     assert.match(css, /\.hole-shell\.view-only \.live-score \{ display: none; \}/);
   });
@@ -469,8 +470,12 @@ describe("Talon V1.9 follow-up fixes", () => {
     assert.match(css, /\.aim-card\.scout-aim \{ width: max-content;/);
     const app = readFileSync("src/app.ts", "utf8");
     const aim = app.slice(app.indexOf("function paintAimCard"), app.indexOf("function loadSampleBook"));
-    assert.match(aim, /card\.offsetWidth/);
+    assert.match(aim, /card\.style\.right = "12px"/);
+    assert.match(aim, /card\.style\.left = "auto"/);
     assert.match(aim, /screen !== "scout" && !tournamentOn\(\)/);
+    assert.match(aim, /playsLikeYards\(toTarget, bearingDeg\(aimFrom, aim\)/);
+    assert.match(aim, /<div class="aim-num"><strong>\$\{greenLabel\}<\/strong>/);
+    assert.doesNotMatch(aim, /PLAYS /);
     assert.match(css, /\.aim-card\.scout-aim\.dragging strong/);
   });
 

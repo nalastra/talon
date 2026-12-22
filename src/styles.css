@@ -4629,6 +4629,10 @@ button.tele-card:active { transform: scale(0.985); border-color: rgba(45, 212, 1
 .scout-yards { top: calc(112px + var(--sat-top)); }
 .aim-card {
   position: absolute;
+  left: auto;
+  right: 12px;
+  top: 176px;
+  transform: none;
   z-index: 4;
   width: 118px;
   border-radius: 14px;
@@ -5377,14 +5381,15 @@ html.kb-open .screen.scroll {
 .green-screen .hero-yards { top: 108px; }
 .green-icon {
   position: absolute;
-  left: 16px;
-  top: 283px;
+  right: 16px;
+  left: auto;
+  top: 286px;
   z-index: 5;
   width: 48px;
   height: 48px;
   border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #111822;
+  border: 0;
+  background: #2DD4BF;
   display: grid;
   place-items: center;
   padding: 0;
@@ -5487,6 +5492,10 @@ html.kb-open .screen.scroll {
 .live-shell .book-pin, .live-shell .book-pin .dot, .live-shell .book-pin .chip { pointer-events: none; }
 .map-pane.pins-dim .book-pin, .scout-screen.pins-dim .book-pin, .live-shell.pins-dim .book-pin { opacity: 0.72; }
 .aim-card {
+  left: auto;
+  right: 12px;
+  top: 176px;
+  transform: none;
   z-index: 5;
   width: 198px;
   padding: 8px 12px 7px;
@@ -5496,8 +5505,15 @@ html.kb-open .screen.scroll {
 }
 .aim-card .aim-top, .aim-card .aim-bot {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 8px;
+  min-width: 0;
+}
+.aim-card .aim-num {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   min-width: 0;
 }
 .aim-card .aim-k, .aim-card span.aim-k {
@@ -5518,12 +5534,14 @@ html.kb-open .screen.scroll {
 }
 .aim-card .aim-bot strong { color: #2DD4BF; font-size: 20px; }
 .aim-card em {
-  display: inline;
-  margin-left: auto;
+  display: block;
+  margin: 0;
   color: #2DD4BF;
   font-style: normal;
   font-size: 12px;
   font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .aim-card i { display: block; height: 0; margin: 6px 0 5px; border-top: 1px solid rgba(255, 255, 255, 0.14); background: transparent; }
@@ -5570,10 +5588,17 @@ html.kb-open .screen.scroll {
   top: 166px;
   bottom: 0;
   z-index: 14;
+  display: flex;
+  flex-direction: column;
   background: #111822;
   border-radius: 22px 22px 0 0;
   padding: 8px 14px calc(12px + var(--sat-bottom));
   overflow: hidden;
+}
+.hole-score-sheet .score-fields {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 .score-card {
   background: #151E28;
@@ -5630,6 +5655,7 @@ html.kb-open .screen.scroll {
 .save-next {
   width: 100%;
   min-height: 48px;
+  flex: 0 0 auto;
   margin-top: 10px;
   border: 0;
   border-radius: 14px;
@@ -5649,6 +5675,8 @@ html.kb-open .screen.scroll {
   padding: 8px 12px calc(8px + var(--sat-bottom));
 }
 .green-dock.v19 .row { display: flex; gap: 8px; min-width: 0; }
+.green-dock.v19 .gps-row { justify-content: center; }
+.green-dock.v19 .putt-row { justify-content: center; }
 .green-dock.v19 button {
   flex: 1;
   min-width: 44px;
@@ -5660,9 +5688,33 @@ html.kb-open .screen.scroll {
   font-weight: 800;
   white-space: nowrap;
 }
-.green-dock.v19 .set-pin { background: linear-gradient(#2BD980, #22C55E); color: #04150B; border: 0; min-width: 96px; }
+.green-dock.v19 .gps-row button {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0 16px;
+  border: 0;
+  background: linear-gradient(#2BD980, #22C55E);
+  color: #04150B;
+}
+.green-screen .set-pin {
+  position: absolute;
+  right: 16px;
+  top: 176px;
+  z-index: 6;
+  width: 64px;
+  height: 64px;
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: linear-gradient(#2BD980, #22C55E);
+  color: #04150B;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.1;
+  white-space: normal;
+}
 .green-dock.v19 button:disabled { opacity: 0.4; }
-.putt-stepper { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1.4; min-width: 0; background: #151E28; border-radius: 14px; }
+.putt-stepper { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 0 0 auto; min-width: 0; background: #151E28; border-radius: 14px; padding: 0 8px; }
 .putt-stepper button { width: 44px; min-width: 44px; flex: 0 0 44px; }
 .scout-dock { height: 148px; display: grid; gap: 8px; }
 .scout-kinds { display: flex; gap: 6px; }
@@ -5753,6 +5805,15 @@ html.kb-open .screen.scroll {
   font-weight: 800;
   letter-spacing: 0.06em;
 }
+.scout-composer header.plan-only { grid-template-columns: minmax(0, 1fr) auto; }
+.pin-sheet-screen { overflow: auto; }
+.pin-sheet-screen header.plan-only { grid-template-columns: auto minmax(0, 1fr); }
+.pin-sheet-screen .pin-sheet { margin-top: 8px; }
+.done-pill,
+.sheet-done.done-pill,
+.drill-done.done-pill,
+.scout-gear-sheet .gear-head button.done-pill,
+.shot-adjust-bar .shot-adjust-done.done-pill,
 .scout-composer .done-pill {
   min-height: 44px;
   padding: 0 14px;
@@ -5906,6 +5967,7 @@ html.kb-open .screen.scroll {
 }
 .scout-gear-sheet .map-seg button.on { background: rgba(45, 212, 191, 0.16); border-color: #2DD4BF; color: #2DD4BF; }
 .scout-gear-sheet .gear-head button { width: auto; min-width: 88px; min-height: 44px; margin: 0; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.12); background: #1C2836; color: #F5F8FB; font-weight: 800; padding: 0 12px; }
+.scout-gear-sheet .gear-head button.done-pill { border: 0; background: #2DD4BF; color: #04150B; }
 @media (max-width: 560px) and (min-aspect-ratio: 3/5) {
   .rounds-head, .rounds-tools { max-width: 380px; }
   .rounds-screen .rounds-head { min-height: 168px; }
