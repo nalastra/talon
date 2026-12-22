@@ -2,6 +2,8 @@ import type { LatLng } from "./types";
 
 export type PinKind = "carry" | "layup" | "avoid";
 export type SafeMiss = "" | "L" | "R" | "Short" | "Long";
+export type FairwayMiss = "L" | "R";
+export type GreenMiss = "L" | "R" | "Front" | "Back";
 
 export interface BookPin {
   id: string;
@@ -15,6 +17,8 @@ export interface HolePlan {
   teeTarget: string;
   teeTargetNote: string;
   safeMiss: SafeMiss;
+  safeMissFairway: FairwayMiss[];
+  safeMissGreen: GreenMiss[];
   safeMissNote: string;
   greenNote: string;
   notes: string;
@@ -49,14 +53,65 @@ export const emptyPlan = (): HolePlan => ({
   teeTarget: "",
   teeTargetNote: "",
   safeMiss: "",
+  safeMissFairway: [],
+  safeMissGreen: [],
   safeMissNote: "",
   greenNote: "",
   notes: "",
 });
 
+const FAIRWAY_MISSES: FairwayMiss[] = ["L", "R"];
+const GREEN_MISSES: GreenMiss[] = ["L", "R", "Front", "Back"];
+const NOTES_MAX = 400;
+
+function cleanMisses<T extends string>(value: unknown, allowed: readonly T[]): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const item of value) {
+    if (allowed.includes(item as T) && !out.includes(item as T)) out.push(item as T);
+  }
+  return out;
+}
+
+function mergePlanNotes(...parts: unknown[]): string {
+  const out: string[] = [];
+  for (const part of parts) {
+    const text = String(part ?? "").trim();
+    if (!text) continue;
+    const lines = new Set(out.flatMap((s) => s.split("\n")).map((s) => s.trim()));
+    if (lines.has(text)) continue;
+    out.push(text);
+  }
+  return out.join("\n");
+}
+
+/** Keep old single safe-miss and split note fields, and fold their text into Notes. */
+export function normalizePlan(plan: Partial<HolePlan> | null | undefined): HolePlan {
+  const stored = plan ?? {};
+  const fairwaySaved = Array.isArray(stored.safeMissFairway);
+  const greenSaved = Array.isArray(stored.safeMissGreen);
+  const safeMiss = stored.safeMiss === "L" || stored.safeMiss === "R" || stored.safeMiss === "Short" || stored.safeMiss === "Long" ? stored.safeMiss : "";
+  const safeMissFairway = fairwaySaved
+    ? cleanMisses(stored.safeMissFairway, FAIRWAY_MISSES)
+    : safeMiss === "L" || safeMiss === "R" ? [safeMiss] : [];
+  const safeMissGreen = greenSaved
+    ? cleanMisses(stored.safeMissGreen, GREEN_MISSES)
+    : safeMiss === "Short" ? ["Front" as const] : safeMiss === "Long" ? ["Back" as const] : [];
+  return {
+    teeTarget: String(stored.teeTarget ?? ""),
+    teeTargetNote: String(stored.teeTargetNote ?? ""),
+    safeMiss,
+    safeMissFairway,
+    safeMissGreen,
+    safeMissNote: "",
+    greenNote: "",
+    notes: mergePlanNotes(stored.notes, stored.safeMissNote, stored.greenNote),
+  };
+}
+
 export function planFor(book: YardageBook | null | undefined, hole: number): HolePlan {
   const stored = book?.plans[String(hole)];
-  return stored ? { ...emptyPlan(), ...stored } : emptyPlan();
+  return stored ? normalizePlan(stored) : emptyPlan();
 }
 
 export function pinCount(book: YardageBook): number {
@@ -68,7 +123,8 @@ export function holesCovered(book: YardageBook): number {
   for (const pin of book.pins) holes.add(pin.hole);
   for (const key of Object.keys(book.plans)) {
     const plan = book.plans[key];
-    if (plan && (plan.teeTarget || plan.greenNote || plan.safeMiss || plan.safeMissNote || plan.teeTargetNote || plan.notes)) {
+    const normalized = plan ? normalizePlan(plan) : null;
+    if (normalized && (normalized.teeTarget || normalized.teeTargetNote || normalized.safeMiss || normalized.safeMissFairway.length || normalized.safeMissGreen.length || normalized.notes)) {
       holes.add(Number(key));
     }
   }
@@ -128,7 +184,7 @@ export function labelSides(
 }
 
 export function uniqueBookName(name: string, existing: YardageBook[], courseId: string): string {
-  const base = name.trim() || "Yardage Book";
+  const base = name.trim() || "Caddie Scout Book";
   const taken = new Set(existing.filter((book) => book.courseId === courseId).map((book) => book.name));
   if (!taken.has(base)) return base;
   let n = 2;
@@ -178,7 +234,7 @@ export function sharePayload(book: YardageBook): SharePayload {
       name: book.name,
       courseId: book.courseId,
       pins: book.pins.map((pin) => ({ ...pin, at: { ...pin.at } })),
-      plans: Object.fromEntries(Object.entries(book.plans).map(([hole, plan]) => [hole, { ...emptyPlan(), ...plan, notes: plan.notes || "" }])),
+      plans: Object.fromEntries(Object.entries(book.plans).map(([hole, plan]) => [hole, normalizePlan(plan)])),
     },
   };
 }
@@ -206,15 +262,16 @@ function sanitizePlans(plans: unknown): Record<string, HolePlan> {
   for (const [key, value] of Object.entries(plans as Record<string, Partial<HolePlan>>)) {
     const hole = Number(key);
     if (!Number.isInteger(hole) || hole < 1 || hole > 18 || !value || typeof value !== "object") continue;
-    const miss = value.safeMiss;
-    out[String(hole)] = {
+    const normalized = normalizePlan({
+      ...value,
       teeTarget: boundText(value.teeTarget),
       teeTargetNote: boundText(value.teeTargetNote),
-      safeMiss: miss === "L" || miss === "R" || miss === "Short" || miss === "Long" ? miss : "",
       safeMissNote: boundText(value.safeMissNote),
       greenNote: boundText(value.greenNote),
-      notes: boundText(value.notes, 240),
-    };
+      notes: boundText(value.notes, NOTES_MAX),
+    });
+    normalized.notes = normalized.notes.slice(0, NOTES_MAX);
+    out[String(hole)] = normalized;
   }
   return out;
 }
@@ -233,7 +290,7 @@ export function decodeShareText(raw: string): SharePayload | null {
       v: 1,
       kind: "talon-yardage-book",
       book: {
-        name: boundText(book.name || "Shared Yardage Book", 48),
+        name: boundText(book.name || "Shared Caddie Scout Book", 48),
         courseId: String(book.courseId).slice(0, 64),
         pins: book.pins.filter(validPin).slice(0, SHARE_PIN_MAX).map((pin) => ({
           id: boundText(pin.id || `pin-${Math.random().toString(36).slice(2, 8)}`, 40),
@@ -295,7 +352,7 @@ export function loadBooks(): YardageBook[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((book) => book && book.id && book.courseId).map((book) => ({
       ...book,
-      plans: Object.fromEntries(Object.entries(book.plans ?? {}).map(([hole, plan]) => [hole, { ...emptyPlan(), ...plan, notes: typeof plan?.notes === "string" ? plan.notes : "" }])),
+      plans: Object.fromEntries(Object.entries(book.plans ?? {}).map(([hole, plan]) => [hole, normalizePlan(plan)])),
     }));
   } catch {
     return [];

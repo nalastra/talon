@@ -384,6 +384,12 @@ export class HoleMap {
   draggingTarget(): boolean {
     return this.dragging === "target";
   }
+
+  panScreen(dx: number, dy: number): void {
+    this.panBy(dx, dy);
+    this.requestDraw();
+    this.onView?.();
+  }
   getPlayer(): LatLng | null {
     return this.player;
   }

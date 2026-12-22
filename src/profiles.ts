@@ -7,6 +7,7 @@ export interface PlayerProfile {
 }
 
 const PROFILES_KEY = "rangefinder.profiles";
+const LAST_PROFILE_KEY = "rangefinder.lastProfileId";
 
 export function defaultBag(): Club[] {
   return DEFAULT_CLUBS.map((club) => ({ ...club }));
@@ -71,4 +72,23 @@ export function carryChart(clubs: Club[]): Club[] {
 
 export function roundProfileId(profileId: string | null | undefined): string {
   return profileId && profileId !== "default" ? profileId : "default";
+}
+
+export function loadLastProfileId(): string | null {
+  try {
+    const raw = localStorage.getItem(LAST_PROFILE_KEY);
+    if (!raw || raw === "default") return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastProfileId(profileId: string | null): void {
+  try {
+    if (!profileId || profileId === "default") localStorage.removeItem(LAST_PROFILE_KEY);
+    else localStorage.setItem(LAST_PROFILE_KEY, profileId);
+  } catch {
+    // Last-golfer storage failures should not block the menu.
+  }
 }

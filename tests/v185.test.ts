@@ -137,7 +137,7 @@ describe("Talon V1.8.5 scout books and round menu", () => {
     assert.ok(open);
     assert.match(open[0], /openBookList\("setup"\)/);
     assert.doesNotMatch(app, /booksForCourse\(books, prefs\.courseId\)\[0\]/);
-    assert.match(app, /\+ New Yardage Book/);
+    assert.match(app, /\+ New Caddie Scout Book/);
   });
 
   it("keeps scout gear on the active book and imports without overwriting", () => {
@@ -154,7 +154,7 @@ describe("Talon V1.8.5 scout books and round menu", () => {
     assert.match(app, /class="live-gear caddie-menu hole-menu" data-act="round-menu" aria-label="Round menu">\$\{GEAR\}/);
     assert.match(app, /<strong>Round Settings<\/strong>/);
     assert.match(app, /data-act="finish-round"/);
-    assert.match(app, /Switch \/ Manage Yardage Book/);
+    assert.match(app, /Switch \/ Manage Caddie Scout Book/);
     assert.doesNotMatch(app, /Switch to Caddie HUD/);
     assert.doesNotMatch(app, />End Round</);
     assert.match(css, /\.round-menu \.menu-end/);
@@ -238,7 +238,7 @@ describe("Talon V1.8.5 scout review fixes", () => {
   it("keeps the scout header book name in step with the open book", () => {
     const fn = app.slice(app.indexOf("function refreshScoutWork"), app.indexOf("function goScoutHole"));
     assert.match(fn, /querySelector\("\.scout-bookname"\)/);
-    assert.match(fn, /book\?\.name \|\| "No Yardage Book"/);
+    assert.match(fn, /book\?\.name \|\| "No Caddie Scout Book"/);
     assert.match(map, /if \(this\.pinchDist > 0 && d > 0\)/);
     assert.match(app, /\.hero-yards, \.live-bar/);
   });
@@ -246,7 +246,7 @@ describe("Talon V1.8.5 scout review fixes", () => {
 
 describe("Talon V1.8.5 shell", () => {
   it("bumps the service worker shell cache to v18", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v22/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v22/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v27/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v27/);
   });
 });

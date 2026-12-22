@@ -46,18 +46,23 @@ describe("V1.8.3 release-gate fixes", () => {
   const keyboard = readFileSync("src/keyboard.ts", "utf8");
 
   it("F1 sets the pin from Green View without a separate move-pin mode", () => {
-    assert.match(app, /data-act="set-pin">Set Pin/);
+    assert.match(app, /data-act="set-pin"/);
+    assert.match(app, /<span>Set Pin<\/span>/);
     assert.match(app, /function setPinAtPlayer\(\): void/);
     assert.doesNotMatch(app, /Putts \| Move Pin/);
     assert.doesNotMatch(app, /Save Pin/);
   });
 
   it("F2 expands the scout sheet for an edited pin and resets it when leaving", () => {
-    assert.match(app, /scoutMenu != null \|\| scoutEditId != null/);
+    assert.match(app, /scoutMenu != null \|\| scoutComposer === "pin"/);
     const select = app.match(/function selectScoutPin\(id: string\): void \{[\s\S]*?\n\}/);
     assert.ok(select);
-    assert.match(select[0], /scoutSheet = "up"/);
-    assert.match(select[0], /applyScoutSheet\(\)/);
+    assert.match(select[0], /scoutEditId = id/);
+    assert.doesNotMatch(select[0], /scoutComposer = "pin"/);
+    const note = app.match(/function openScoutPinNote\(id: string\): void \{[\s\S]*?\n\}/);
+    assert.ok(note);
+    assert.match(note[0], /scoutSheet = "up"/);
+    assert.match(note[0], /applyScoutSheet\(\)/);
     const open = app.match(/function openScoutBook\(id: string\): void \{[\s\S]*?\n\}/);
     assert.ok(open);
     assert.match(open[0], /scoutSheet = "auto"/);
@@ -93,7 +98,7 @@ describe("V1.8.3 release-gate fixes", () => {
   it("B1 asks for a book when none is selected", () => {
     const save = app.match(/function saveScoutPinAtTarget\(\): void \{[\s\S]*?\n\}/);
     assert.ok(save);
-    assert.match(save[0], /if \(!book\) \{\s*toast\("Create or load a yardage book first"\);/);
+    assert.match(save[0], /if \(!book\) \{\s*toast\("Create or load a Caddie Scout Book first"\);/);
     assert.match(save[0], /if \(book\.shared\) \{\s*toast\("Duplicate this shared book to edit"\);/);
   });
 
@@ -133,9 +138,10 @@ describe("sample 18-hole yardage book", () => {
       assert.ok(plan, `hole ${hole.number} plan`);
       assert.ok(plan.teeTarget.length > 0);
       assert.ok(plan.teeTargetNote.length > 0);
-      assert.ok(["L", "R", "Short", "Long"].includes(plan.safeMiss));
-      assert.ok(plan.safeMissNote.length > 0);
-      assert.ok(plan.greenNote.length > 0);
+      assert.ok(plan.safeMissFairway.length + plan.safeMissGreen.length > 0);
+      assert.ok(plan.notes.length > 0);
+      assert.equal(plan.safeMissNote, "");
+      assert.equal(plan.greenNote, "");
       const pins = book.pins.filter((pin) => pin.hole === hole.number);
       assert.ok(pins.length >= 2 && pins.length <= 3, `hole ${hole.number} pins`);
       const tee = selectedTeePoint(hole, course.teeSets, teeId);
@@ -172,7 +178,7 @@ describe("start round without a yardage book", () => {
     const sheet = app.match(/function renderStartSheet\(\): void \{[\s\S]*?\n\}/);
     assert.ok(sheet);
     assert.match(sheet[0], /courseBooks\.length \? `<button class="book-row \$\{startBookId == null \? "on" : ""\}" data-start-book="none">/);
-    assert.match(sheet[0], /<strong>No Yardage Book<\/strong><small>Play without pins or hole notes<\/small>/);
+    assert.match(sheet[0], /<strong>No Caddie Scout Book<\/strong><small>Play without pins or hole notes<\/small>/);
     assert.match(sheet[0], /startBookId == null \? `<span class="book-selected">SELECTED<\/span>`/);
     assert.match(sheet[0], /book\$\{courseBooks\.length === 1 \? "" : "s"\} · Optional/);
     assert.match(sheet[0], /!hasSampleBook\(\)/);

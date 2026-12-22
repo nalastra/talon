@@ -8,7 +8,7 @@ import { holeStrokeTotal, roundStrokeTotal } from "../src/roundStats";
 import { yardsBetween } from "../src/geo";
 import { fairwayLaneX, fairwayMissLayout, fairwayMissMarks, fairwayMissX, spreadFairwayDots } from "../src/dispersionPlot";
 import { placePinCallout, placePinCard } from "../src/pinCallout";
-import { decodeShareText, emptyPlan, forgetBook, importSharedBook, labelSides, planFor, sharePayload, type YardageBook } from "../src/yardageBook";
+import { decodeShareText, emptyPlan, forgetBook, importSharedBook, labelSides, loadBooks, normalizePlan, planFor, saveBooks, sharePayload, type YardageBook } from "../src/yardageBook";
 import type { CourseData, HoleData, HoleScore } from "../src/types";
 
 const pin = { lat: 38.0, lng: -121.3 };
@@ -83,8 +83,80 @@ describe("Talon V1.9 pin callouts and notes", () => {
       kind: "talon-yardage-book",
       book: { name: "Old", courseId: "reserve-spanos-park", pins: [], plans: { "2": { teeTarget: "Center", teeTargetNote: "", safeMiss: "", safeMissNote: "", greenNote: "Flat" } } },
     }));
-    assert.equal(legacy?.book.plans["2"].notes, "");
+    assert.equal(legacy?.book.plans["2"].notes, "Flat");
     assert.match(readFileSync("src/app.ts", "utf8"), /NOTES/);
+  });
+
+  it("keeps a saved note longer than 400 characters through load and save", () => {
+    const note = `Long saved note ${"x".repeat(420)}`;
+    assert.ok(note.length > 400);
+    const memory = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        memory.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        memory.delete(key);
+      },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    const book = {
+      id: "long-note",
+      courseId: "reserve-spanos-park",
+      name: "Long note",
+      shared: false,
+      createdAt: 1,
+      updatedAt: 1,
+      pins: [],
+      plans: { "1": { ...emptyPlan(), notes: note } },
+    } as YardageBook;
+    saveBooks([book]);
+    const loaded = loadBooks();
+    assert.equal(loaded[0]?.plans["1"]?.notes, note);
+    saveBooks(loaded);
+    const saved = JSON.parse(memory.get("rangefinder.books") || "[]") as YardageBook[];
+    assert.equal(saved[0]?.plans["1"]?.notes, note);
+    assert.equal(loadBooks()[0]?.plans["1"]?.notes, note);
+    const imported = decodeShareText(JSON.stringify({
+      v: 1,
+      kind: "talon-yardage-book",
+      book: {
+        name: "Shared",
+        courseId: "reserve-spanos-park",
+        pins: [],
+        plans: { "1": { ...emptyPlan(), notes: note } },
+      },
+    }));
+    assert.equal(imported?.book.plans["1"]?.notes.length, 400);
+  });
+
+  it("keeps old note text that only appears inside another note", () => {
+    const bunker = normalizePlan({
+      notes: "Play left of the bunker",
+      safeMissNote: "left",
+      greenNote: "bunker",
+    });
+    assert.equal(bunker.notes, "Play left of the bunker\nleft\nbunker");
+    assert.equal(bunker.safeMissNote, "");
+    assert.equal(bunker.greenNote, "");
+    assert.equal(normalizePlan(bunker).notes, bunker.notes);
+
+    const miss = normalizePlan({
+      notes: "Miss left of bunker",
+      safeMissNote: "Miss left",
+    });
+    assert.equal(miss.notes, "Miss left of bunker\nMiss left");
+    assert.equal(normalizePlan(miss).notes, miss.notes);
+
+    const duplicate = normalizePlan({
+      notes: "Play left of the bunker",
+      safeMissNote: "Play left of the bunker",
+      greenNote: "Play left of the bunker",
+    });
+    assert.equal(duplicate.notes, "Play left of the bunker");
+    assert.equal(normalizePlan(duplicate).notes, "Play left of the bunker");
+    assert.match(readFileSync("src/styles.css", "utf8"), /\.plan-card p \{[^}]*white-space: pre-line;/);
   });
 });
 
@@ -196,8 +268,8 @@ describe("Talon V1.9 scout and rounds", () => {
     assert.doesNotMatch(app, /Replay Builder/);
     assert.doesNotMatch(app, /data-act="builder"/);
     assert.match(css, /\.rounds-screen \.rounds-head \{ min-height: 168px; \}/);
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v22/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v22/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v27/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v27/);
   });
 
   it("matches the approved live, drag, plan, and scout graphics", () => {
@@ -213,10 +285,10 @@ describe("Talon V1.9 scout and rounds", () => {
     assert.match(app, /\$\{book \? `<div class="book-line">● \$\{esc\(book\.name\)\}<\/div>` : ""\}/);
     assert.match(app, /\$\{book \? `<button class="live-plan"/);
     assert.match(css, /\.score-pill\.even \{ color: #F5B73B; background: #111822; border: 1\.5px solid #F5B73B; \}/);
-    assert.match(css, /\.aim-card \{[\s\S]*width: 198px;/);
+    assert.match(css, /\.aim-card \{[\s\S]*width: max-content;/);
     assert.match(css, /\.kind-mark\.layup \{ color: #F5B73B; \}/);
     assert.match(css, /\.kind-mark\.avoid \{ color: #FB7185; \}/);
-    assert.match(css, /\.hole-score-sheet \{[\s\S]*top: 166px;/);
+    assert.match(css, /\.hole-score-sheet \{[\s\S]*top: 88px;/);
     assert.match(app, /plan-group/);
     assert.match(app, /book-dot/);
     assert.doesNotMatch(app, /SWITCH OR ADD BOOK/);
@@ -284,7 +356,8 @@ describe("V1.9 ship fixes", () => {
     assert.match(app, /function undoLastPutt\(\): void \{\n  if \(!active \|\| viewOnly\(\) \|\| !greenPutts\.length\) return;/);
     assert.match(app, /data-act=hole-score[\s\S]*if \(viewOnly\(\)\) return;/);
     assert.match(app, /function bindHoleScore\(\): void \{\n  if \(viewOnly\(\)\) return;/);
-    assert.match(app, /viewOnly\(\) \? "" : `<button class="set-pin" data-act="set-pin">Set Pin<\/button>/);
+    assert.match(app, /viewOnly\(\) \? "" : `<button class="set-pin" data-act="set-pin"/);
+    assert.match(app, /<span>Set Pin<\/span>/);
     assert.match(app, /<div class="green-dock v19">/);
     assert.match(app, /data-act="putt-minus"[\s\S]*undoLastPutt\(\)/);
     assert.match(css, /\.hole-shell\.view-only \.live-score \{ display: none; \}/);
@@ -296,7 +369,12 @@ describe("V1.9 ship fixes", () => {
     const gear = app.slice(app.indexOf("function scoutGearHtml"), app.indexOf("function pinSheetHtml"));
     assert.match(composer, /Shared · Duplicate to edit/);
     assert.match(composer, /data-plan="notes"\$\{lock\}/);
-    assert.match(composer, /data-safe="\$\{miss\}"\$\{lock\}/);
+    assert.match(composer, /data-fairway-miss="\$\{miss\}"\$\{lock\}/);
+    assert.match(composer, /data-green-miss="\$\{miss\}"\$\{lock\}/);
+    assert.match(composer, /SAFE MISS FAIRWAY/);
+    assert.match(composer, /SAFE MISS GREEN/);
+    assert.doesNotMatch(composer, /SAFE MISS NOTE/);
+    assert.doesNotMatch(composer, /GREEN NOTE/);
     assert.match(composer, /data-edit-kind="\$\{item\}"\$\{lock\}/);
     assert.match(composer, /data-act="delete-pin"\$\{lock\}/);
     assert.match(gear, /Rename Book", "", Boolean\(book\?\.shared\)/);
@@ -314,7 +392,7 @@ describe("V1.9 ship fixes", () => {
     const booksScreen = app.slice(app.indexOf("function renderBooks"), app.indexOf("function renderStartSheet"));
     const gear = app.slice(app.indexOf("function scoutGearHtml"), app.indexOf("function pinSheetHtml"));
     assert.match(booksScreen, /data-delete-book/);
-    assert.match(booksScreen, /Delete Yardage Book\?/);
+    assert.match(booksScreen, /Delete Caddie Scout Book\?/);
     assert.match(app, /function deleteYardageBook\(id: string\): void \{[\s\S]*forgetBook\(books, id\)/);
     assert.match(app, /if \(scoutBookId === id\) scoutBookId = null;/);
     assert.match(app, /if \(startBookId === id\) startBookId = null;/);
@@ -322,7 +400,7 @@ describe("V1.9 ship fixes", () => {
     assert.match(app, /paintMapOverlays\(\);/);
     assert.doesNotMatch(gear, /Delete/);
     assert.doesNotMatch(app, /data-act="books">Yardage Books/);
-    assert.match(app, /\+ New Yardage Book/);
+    assert.match(app, /\+ New Caddie Scout Book/);
     assert.match(booksScreen, /data-delete-book/);
   });
 });
@@ -484,9 +562,9 @@ describe("Talon V1.9 follow-up fixes", () => {
     const importer = app.slice(app.indexOf("function importBookText"), app.indexOf("async function shareBook"));
     const opener = app.slice(app.indexOf("function openScoutBook"), app.indexOf("function scoutHoleData"));
     assert.match(importer, /courseItem\.id === imported\.courseId/);
-    assert.match(importer, /That yardage book is for a course Talon doesn't have/);
+    assert.match(importer, /That Caddie Scout Book is for a course Talon doesn't have/);
     assert.match(opener, /courseItem\.id === book\.courseId/);
-    assert.match(opener, /That yardage book is for a course Talon doesn't have/);
+    assert.match(opener, /That Caddie Scout Book is for a course Talon doesn't have/);
   });
 
   it("shifts a blocked pin card as little as possible instead of overlapping", () => {

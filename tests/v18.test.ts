@@ -262,8 +262,8 @@ describe("fairway yardage-preserving spread", () => {
 
 describe("V1.8 shell and lag backlog", () => {
   it("bumps the service worker shell cache to v13", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v22/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v22/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v27/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v27/);
   });
 
   it("keeps the expanded lag plot on the active bucket and resets lag state", () => {
@@ -374,7 +374,9 @@ describe("V1.8 review fixes", () => {
     assert.match(app, /editing\.clubs\.filter\(\(club\) => club\.id !== "pt"\)/);
     assert.match(app, /if \(roundsProfileFilter === profileEditId\) roundsProfileFilter = "all"/);
     assert.match(app, /data-plan="teeTarget"/);
-    assert.match(app, /data-plan="greenNote"/);
+    assert.match(app, /data-plan="notes"/);
+    assert.doesNotMatch(app, /data-plan="greenNote"/);
+    assert.doesNotMatch(app, /data-plan="safeMissNote"/);
     assert.match(app, /data-plan="notes"/);
   });
 });

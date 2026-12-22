@@ -49,13 +49,17 @@ function holeSample(hole: HoleData, tee: LatLng): { plan: HolePlan; pins: BookPi
   const layup = shift(tee, travel, layupYd, safe === "Short" ? -6 : safeIsLeft ? -4 : 4);
   const avoid = shift(tee, travel, avoidYd, danger === "L" ? -22 : danger === "R" ? 22 : 18);
   const hazard = hazardWord(hole, danger);
+  const safeMissNote = safe === "Short" ? `Lay up short of ${hazard} and leave a full wedge` : `Miss ${safe === "L" ? "left" : "right"}, away from ${hazard}`;
+  const greenNote = GREEN_NOTES[(hole.number - 1) % GREEN_NOTES.length];
   const plan: HolePlan = {
     teeTarget: `Land ${carryYd} yd, center of the fairway`,
     teeTargetNote: `Start on the ${safe === "R" ? "right" : safe === "Short" ? "short" : "left"} side of the aim line`,
     safeMiss: safe,
-    safeMissNote: safe === "Short" ? `Lay up short of ${hazard} and leave a full wedge` : `Miss ${safe === "L" ? "left" : "right"}, away from ${hazard}`,
-    greenNote: GREEN_NOTES[(hole.number - 1) % GREEN_NOTES.length],
-    notes: "Play to the fat side and leave the next shot below the hole.",
+    safeMissFairway: safe === "L" || safe === "R" ? [safe] : [],
+    safeMissGreen: safe === "Short" ? ["Front"] : [],
+    safeMissNote: "",
+    greenNote: "",
+    notes: ["Play to the fat side and leave the next shot below the hole.", safeMissNote, greenNote].join("\n"),
   };
   const pins: BookPin[] = [
     { id: `sample-h${hole.number}-carry`, hole: hole.number, kind: "carry", at: landing, note: `Carry ${hazard}, ${carryYd} yd` },

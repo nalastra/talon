@@ -16,7 +16,7 @@ import { buildHighlightReel, highlightAdvanceStillArmed, type HighlightShot } fr
 import { liveClubTapLogsAtGps, mapPlacementArmed } from "./liveShot";
 import { clampPuttToPolygon, manualPuttSpot, nextManualPuttFeet, puttFeetFromPin } from "./puttPlace";
 import { applySavedCard, scoreBadge as holeScoreBadge, syncHoleCard } from "./holeCard";
-import { scoredRoundTotals } from "./roundStats";
+import { golferMenuStats, scoredRoundTotals } from "./roundStats";
 import talonMarkUrl from "../public/talon-mark-tight.png?inline";
 import {
   bearingDeg,
@@ -76,9 +76,11 @@ import {
 import {
   bagForProfile,
   createProfile,
+  loadLastProfileId,
   loadProfiles,
   profileById,
   roundProfileId,
+  saveLastProfileId,
   saveProfiles,
   type PlayerProfile,
 } from "./profiles";
@@ -111,8 +113,9 @@ import {
   sharePayload,
   suggestedCaddieHud,
   type BookPin,
+  type FairwayMiss,
+  type GreenMiss,
   type PinKind,
-  type SafeMiss,
   type YardageBook,
 } from "./yardageBook";
 import type {
@@ -265,6 +268,8 @@ let restoreCamera: { center: LatLng; scale: number; rotation: number } | null = 
 let skipNextHoleFit = false;
 let profileEditId: string | null = null;
 let startProfileId: string | null = null;
+let menuProfileId: string | null = null;
+let expandedCourseId: string | null = null;
 let startBookId: string | null = null;
 let startCaddie = false;
 let startTournament = false;
@@ -645,6 +650,7 @@ export async function boot(): Promise<void> {
   rounds = loadRounds();
   books = loadBooks();
   profiles = loadProfiles();
+  menuProfileId = loadLastProfileId();
   startPrefs = loadStartPrefs();
   importHashBook();
   if (!rounds.some((r) => r.id === "sample-reserve-blue-v5")) {
@@ -658,6 +664,7 @@ export async function boot(): Promise<void> {
   if (active) {
     repairRoundPins(active);
     active.holes.forEach((hole) => relinkShots(hole));
+    if (!active.finishedAt) rememberMenuProfile(active.profileId ?? null);
   }
   const inRoundScreens: Screen[] = ["hole", "green", "scorecard", "shots", "settings"];
   if (active && !active.finishedAt && inRoundScreens.includes(prefs.screen)) {
@@ -744,6 +751,7 @@ function render(): void {
   persist();
   if (!document.querySelector(".toast.undo")) document.querySelector(".toast")?.remove();
   destroyMap();
+  if (screen !== "setup") expandedCourseId = null;
   if (screen === "setup") renderSetup();
   else if (screen === "start") renderStartSheet();
   else if (screen === "books") renderBooks();
@@ -806,13 +814,13 @@ function selectedCourse(): CourseData {
   return getCourse(courses, prefs.courseId);
 }
 
-function offlineSubtitle(): string {
-  if (cacheStatus.ready) return "✓ Offline Ready · this course";
-  if (cacheStatus.running && cacheStatus.tilesTotal) {
-    const pct = Math.round((cacheStatus.tilesCached / cacheStatus.tilesTotal) * 100);
-    return `Caching this course · ${pct}%`;
-  }
-  return "Offline maps · tap to cache this course";
+function offlineSubtitleHtml(): string {
+  const status = cacheStatus.ready
+    ? "✓ Offline Ready"
+    : cacheStatus.running && cacheStatus.tilesTotal
+      ? `Caching ${Math.round((cacheStatus.tilesCached / cacheStatus.tilesTotal) * 100)}%`
+      : "Tap to cache";
+  return `<span class="offline-status">${status}</span><span class="offline-course">this course</span>`;
 }
 
 function cacheSelectedCourse(): void {
@@ -821,20 +829,48 @@ function cacheSelectedCourse(): void {
 
 function updateSetupBanner(): void {
   const sub = document.querySelector(".offline-sub");
-  if (sub) sub.textContent = offlineSubtitle();
+  if (sub) sub.innerHTML = offlineSubtitleHtml();
+}
+
+function rememberMenuProfile(profileId: string | null): void {
+  menuProfileId = profileId && profileId !== "default" ? profileId : null;
+  if (menuProfileId && !profileById(profiles, menuProfileId)) menuProfileId = null;
+  saveLastProfileId(menuProfileId);
+}
+
+function menuGolferId(): string | null {
+  if (active && !active.finishedAt) return active.profileId ?? null;
+  if (menuProfileId && !profileById(profiles, menuProfileId)) return null;
+  return menuProfileId;
+}
+
+function menuStatText(value: number | null, kind: "score" | "sg" | "drive"): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if (kind === "score") return value.toFixed(1);
+  if (kind === "sg") {
+    const text = `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
+    if (value > 0) return `<span class="setup-stat-up">▲</span>${text}`;
+    if (value < 0) return `<span class="setup-stat-down">▼</span>${text}`;
+    return text;
+  }
+  return `${Math.round(value)}<small>yd</small>`;
 }
 
 function renderSetup(): void {
   const c = getCourse(courses, prefs.courseId);
   const t = getTee(c, prefs.teeId);
+  const golferId = menuGolferId();
+  const golferName = profileById(profiles, golferId)?.name ?? "Default";
+  const golferInitial = (golferName.trim()[0] || "D").toUpperCase();
+  const stats = golferMenuStats(rounds, golferId, settings.sgBenchmark);
   app().innerHTML = `
     <main class="screen setup-screen">
       <header class="topbar">
         <div class="brand">
-          ${brandMarkHtml(54, "brand-mark")}
+          ${brandMarkHtml(80, "brand-mark")}
           <div>
             <h1>TALON</h1>
-            <button class="offline-sub" data-act="cache">${esc(offlineSubtitle())}</button>
+            <button class="offline-sub" data-act="cache">${offlineSubtitleHtml()}</button>
           </div>
         </div>
         <div class="top-actions">
@@ -843,6 +879,18 @@ function renderSetup(): void {
         </div>
       </header>
       ${settings.tournamentMode ? `<p class="note">Tournament Mode is on · USGA Rule 4.3</p>` : ""}
+      <section class="setup-stats" aria-label="Golfer stats">
+        <div class="setup-stats-head">
+          <span class="setup-stats-badge" aria-hidden="true">${esc(golferInitial)}</span>
+          <strong class="setup-stats-name">${esc(golferName)}</strong>
+          <span class="setup-stats-window">Last 10 rounds</span>
+        </div>
+        <div class="setup-stats-row">
+          <div><strong>${menuStatText(stats.scoringAvg, "score")}</strong><span>Scoring avg</span></div>
+          <div class="${stats.sgAvg == null ? "" : stats.sgAvg > 0 ? "is-up" : stats.sgAvg < 0 ? "is-down" : ""}"><strong>${menuStatText(stats.sgAvg, "sg")}</strong><span>Strokes gained vs goal</span></div>
+          <div><strong>${menuStatText(stats.driveAvg, "drive")}</strong><span>Avg drive</span></div>
+        </div>
+      </section>
       <div class="section-row">
         <div class="section-label">SELECT COURSE & TEES</div>
       </div>
@@ -855,7 +903,7 @@ function renderSetup(): void {
             ? `<button class="cta resume-cta" data-act="resume"><span>Resume Round · Hole ${active.currentHole}</span></button>`
             : ""
         }
-        <button class="setup-book" data-act="yardage-book">Yardage Book</button>
+        <button class="setup-book" data-act="yardage-book">Caddie Scout Book</button>
         <button class="cta ${active && !active.finishedAt ? "secondary-cta" : ""}" data-act="start">
           <span>Start Round · ${esc(teeShortName(t))} Tees · ${t.totalYardage.toLocaleString()} yd →</span>
         </button>
@@ -867,20 +915,23 @@ function renderSetup(): void {
 
 function courseCard(c: CourseData): string {
   const selected = c.id === prefs.courseId;
+  const expanded = c.id === expandedCourseId;
   const t = selected ? getTee(c, prefs.teeId) : null;
   const city = `${c.city}, ${c.state}`;
   return `
-    <article class="course-card ${selected ? "selected" : ""}" data-course="${esc(c.id)}">
+    <article class="course-card ${selected ? "selected" : ""} ${expanded ? "expanded" : ""}" data-course="${esc(c.id)}">
       <div class="course-head">
         <h2>${esc(c.displayName)}</h2>
       </div>
       <div class="course-sub">${
         selected && t
-          ? `${esc(city)} · Par ${c.par} · 18 · <b>Selected · ${esc(teeShortName(t))} Tees (${t.rating.toFixed(1)} / ${t.slope})</b>`
+          ? expanded
+            ? `${esc(city)} · Par ${c.par} · 18 · <b>Selected · ${esc(teeShortName(t))} Tees (${t.rating.toFixed(1)} / ${t.slope})</b>`
+            : `${esc(city)} · Par ${c.par} · 18 · <b>${esc(teeShortName(t))} Tees</b>`
           : `${esc(city)} · Par ${c.par} · 18`
       }</div>
       ${
-        selected
+        expanded
           ? `<div class="tee-row">
         ${c.teeSets
           .map((teeSet) => {
@@ -926,12 +977,13 @@ function bindSetup(): void {
     if (el.dataset.tee) return;
     el.addEventListener("click", () => {
       const id = el.dataset.course!;
+      expandedCourseId = id;
       if (prefs.courseId !== id) {
         prefs.courseId = id;
         prefs.teeId = getCourse(courses, id).teeSets[1]?.id ?? getCourse(courses, id).teeSets[0].id;
         void refreshCacheStatus([getCourse(courses, id)]);
-        render();
       }
+      render();
     });
   });
 }
@@ -1019,6 +1071,7 @@ function startRound(): void {
     tournamentLegal: startTournament,
   };
   settings.tournamentMode = startTournament;
+  rememberMenuProfile(startProfileId);
   active = {
     id: uid(),
     courseId: c.id,
@@ -1171,7 +1224,7 @@ function renderSettings(): void {
         <div class="row-between">
           <div>
             <strong>Test Mode</strong>
-            <p class="note">Simulated shot dropping for indoor checks. Yardage Book never starts a round.</p>
+            <p class="note">Simulated shot dropping for indoor checks. Caddie Scout Book never starts a round.</p>
           </div>
           <button class="switch ${settings.testMode ? "on" : ""}" data-act="test-mode" aria-pressed="${settings.testMode}"><i></i></button>
         </div>
@@ -2435,7 +2488,7 @@ function roundSettingsHtml(): string {
                 <span>Finish Round</span>
               </button>
             </div>
-            <button class="menu-action" data-act="switch-book">Switch / Manage Yardage Book<span aria-hidden="true">›</span></button>
+            <button class="menu-action" data-act="switch-book">Switch / Manage Caddie Scout Book<span aria-hidden="true">›</span></button>
           </div>
         </div>
         <div class="sheet-section">
@@ -3494,7 +3547,7 @@ function renderGreenView(): void {
       </header>
       <div class="hero-yards" id="hero-yards"></div>
       <div id="green-gps-note" class="gps-warn" hidden></div>
-      ${viewOnly() ? "" : `<button class="set-pin" data-act="set-pin">Set Pin</button>
+      ${viewOnly() ? "" : `<button class="set-pin" data-act="set-pin" aria-label="Set Pin"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7.2 21V3.6" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round"/><path d="M8.4 4.2h10.2l-2.5 3.7 2.5 3.7H8.4z" fill="#F5C542"/></svg><span>Set Pin</span></button>
       <div class="green-dock v19">
         <div class="row gps-row">
           <button data-act="gps-putt">GPS Putt</button>
@@ -5608,7 +5661,7 @@ function importHashBook(): void {
   const imported = importSharedBook(location.hash, books);
   if (!imported) return;
   if (!courses.some((courseItem) => courseItem.id === imported.courseId)) {
-    toast("That yardage book is for a course Talon doesn't have");
+    toast("That Caddie Scout Book is for a course Talon doesn't have");
     return;
   }
   books.push(imported);
@@ -5732,29 +5785,35 @@ function bindShotSheet(): void {
   });
 }
 
-function safeMissLabel(miss: SafeMiss): string {
-  if (miss === "L") return "◄ LEFT";
-  if (miss === "R") return "► RIGHT";
-  if (miss === "Short") return "▼ SHORT";
-  if (miss === "Long") return "▲ LONG";
-  return "";
+function fairwayMissLabel(miss: FairwayMiss): string {
+  return miss === "L" ? "Left" : "Right";
+}
+
+function greenMissLabel(miss: GreenMiss): string {
+  if (miss === "L") return "Left";
+  if (miss === "R") return "Right";
+  if (miss === "Front") return "Front";
+  return "Back";
+}
+
+function missChips(labels: string[]): string {
+  return labels.length ? `<div class="safe-miss-line">${labels.map((label) => `<span class="safe-chip">${esc(label)}</span>`).join("")}</div>` : "";
 }
 
 function holeHasNotes(book: YardageBook | null, hole: number): boolean {
   if (!book) return false;
   const plan = planFor(book, hole);
-  return Boolean(plan.teeTarget || plan.teeTargetNote || plan.safeMiss || plan.safeMissNote || plan.greenNote || plan.notes || book.pins.some((pin) => pin.hole === hole && pin.note.trim()));
+  return Boolean(plan.teeTarget || plan.teeTargetNote || plan.safeMissFairway.length || plan.safeMissGreen.length || plan.notes || book.pins.some((pin) => pin.hole === hole && pin.note.trim()));
 }
 
 function planDrawerHtml(): string {
   const book = activeBook();
   const plan = planFor(book, active?.currentHole ?? 1);
-  const miss = safeMissLabel(plan.safeMiss);
   const section = (label: string, body: string) => body ? `<div class="plan-card"><div class="lbl">${label}</div>${body}</div>` : "";
   const sections = [
     section("TEE TARGET", plan.teeTarget || plan.teeTargetNote ? `<strong>${esc(plan.teeTarget || "—")}</strong>${plan.teeTargetNote ? `<p>${esc(plan.teeTargetNote)}</p>` : ""}` : ""),
-    section("SAFE MISS", miss || plan.safeMissNote ? `<div class="safe-miss-line">${miss ? `<span class="safe-chip">${esc(miss)}</span>` : ""}<p>${esc(plan.safeMissNote || "")}</p></div>` : ""),
-    section("GREEN NOTE", plan.greenNote ? `<strong>${esc(plan.greenNote)}</strong>` : ""),
+    section("SAFE MISS FAIRWAY", missChips(plan.safeMissFairway.map(fairwayMissLabel))),
+    section("SAFE MISS GREEN", missChips(plan.safeMissGreen.map(greenMissLabel))),
     section("NOTES", plan.notes ? `<p>${esc(plan.notes)}</p>` : ""),
   ].filter(Boolean).join("");
   return `<div class="sheet-scrim-v18" data-act="close-plan"></div>
@@ -5906,6 +5965,7 @@ function bindPlanDrawer(): void {
       const id = el.dataset.bag === "default" ? null : el.dataset.bag || null;
       startProfileId = id;
       if (active) active.profileId = id;
+      rememberMenuProfile(id);
       planOpen = true;
       persist();
       render();
@@ -6038,17 +6098,19 @@ function paintMapOverlays(): void {
         const at = projected.find((item) => item.id === other.id);
         return { x: (at?.x ?? 0) - 5, y: (at?.y ?? 0) - 5, w: 10, h: 10 };
       });
-    const place = placePinCard({
-      dotX: pt.x,
-      dotY: pt.y,
-      screenW: width,
-      screenH: height,
-      pillW,
-      pillH,
-      side: sides[pin.id] ?? "right",
-      obstacles: [...obstacles, ...pinObstacles, ...placedCards],
-      gap: 10,
-    });
+    const place = selected
+      ? placeSelectedPinLabel(pt.x, pt.y, pillW, pillH, width, height)
+      : placePinCard({
+        dotX: pt.x,
+        dotY: pt.y,
+        screenW: width,
+        screenH: height,
+        pillW,
+        pillH,
+        side: sides[pin.id] ?? "right",
+        obstacles: [...obstacles, ...pinObstacles, ...placedCards],
+        gap: 10,
+      });
     placedCards.push({ x: place.pillX, y: place.pillY, w: pillW, h: pillH });
     if (chip) {
       chip.style.left = `${Math.round(place.pillX - pt.x - (chipW - pillW) / 2)}px`;
@@ -6065,9 +6127,9 @@ function paintMapOverlays(): void {
   } else {
     host.querySelector(".aim-card")?.remove();
   }
-  const popId = screen === "scout" ? scoutEditId : pinPopover;
+  const popId = screen === "scout" ? null : pinPopover;
   const popPin = popId ? pins.find((item) => item.id === popId) : undefined;
-  if (popPin && (screen !== "scout" || popPin.note.trim())) {
+  if (popPin && popPin.note.trim()) {
     const pt = map.project(popPin.at);
     const pop = ensureOverlay(host, ".pin-pop", "pin-pop");
     pop.style.left = `${Math.min(width - 180, Math.max(8, pt.x + 18))}px`;
@@ -6127,6 +6189,18 @@ function loadSampleBook(stayInScout: boolean): void {
   render();
 }
 
+function placeSelectedPinLabel(dotX: number, dotY: number, pillW: number, pillH: number, screenW: number, screenH: number): { pillX: number; pillY: number } {
+  const margin = 8;
+  const gap = 58;
+  let pillX = Math.round(dotX - pillW / 2);
+  let pillY = Math.round(dotY - gap - pillH);
+  pillX = Math.max(margin, Math.min(screenW - margin - pillW, pillX));
+  if (pillY < margin) pillY = Math.round(dotY + gap);
+  pillY = Math.max(margin, Math.min(screenH - margin - pillH, pillY));
+  if (pillY < 165 && pillX + pillW > 400) pillX = Math.max(margin, 400 - pillW - 8);
+  return { pillX, pillY };
+}
+
 function bindPinNode(el: HTMLElement): void {
   el.querySelectorAll<HTMLElement>("[data-pin]").forEach((node) => {
     node.addEventListener("click", (event) => {
@@ -6136,16 +6210,26 @@ function bindPinNode(el: HTMLElement): void {
         pinDragMoved = false;
         return;
       }
-      if (screen === "scout") {
-        selectScoutPin(id);
+      if (screen !== "scout") return;
+      if (scoutEditId === id) {
+        openScoutPinNote(id);
         return;
       }
+      selectScoutPin(id);
     });
-    node.addEventListener("pointerdown", (event) => startPinDrag(event, node.dataset.pin!));
+    node.addEventListener("pointerdown", (event) => startPinGesture(event, node.dataset.pin!));
   });
 }
 
 function selectScoutPin(id: string): void {
+  scoutEditId = id;
+  scoutComposer = null;
+  scoutTool = "pin";
+  scoutMenu = null;
+  paintMapOverlays();
+}
+
+function openScoutPinNote(id: string): void {
   scoutEditId = id;
   scoutComposer = "pin";
   scoutTool = "pin";
@@ -6157,22 +6241,35 @@ function selectScoutPin(id: string): void {
 
 let pinDragMoved = false;
 
-function startPinDrag(event: PointerEvent, id: string): void {
+function startPinGesture(event: PointerEvent, id: string): void {
   if (!map || screen !== "scout") return;
   const book = activeBook();
-  if (!book || book.shared) return;
+  if (!book) return;
   const pin = book.pins.find((item) => item.id === id);
   if (!pin) return;
+  const selected = scoutEditId === id && !book.shared;
   pinDragMoved = false;
   const originX = event.clientX;
   const originY = event.clientY;
+  let lastX = originX;
+  let lastY = originY;
   const move = (ev: PointerEvent) => {
+    const dx = ev.clientX - lastX;
+    const dy = ev.clientY - lastY;
     if (!pinDragMoved && Math.hypot(ev.clientX - originX, ev.clientY - originY) < 8) return;
     pinDragMoved = true;
+    if (!selected) {
+      map?.panScreen(dx, dy);
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      return;
+    }
     const canvas = document.querySelector("canvas");
     if (!canvas || !map) return;
     const rect = canvas.getBoundingClientRect();
     pin.at = map.unproject(ev.clientX - rect.left, ev.clientY - rect.top);
+    lastX = ev.clientX;
+    lastY = ev.clientY;
     paintMapOverlays();
   };
   const up = () => {
@@ -6183,7 +6280,7 @@ function startPinDrag(event: PointerEvent, id: string): void {
     window.setTimeout(() => {
       pinDragMoved = false;
     }, 0);
-    if (!moved) return;
+    if (!moved || !selected) return;
     book.updatedAt = Date.now();
     persist();
     paintMapOverlays();
@@ -6205,14 +6302,14 @@ function renderBooks(): void {
     <main class="screen scroll books-screen">
       <header class="topbar">
         <button class="icon-btn" data-act="books-back" aria-label="Back">‹</button>
-        <h1>Yardage Book</h1>
+        <h1>Caddie Scout Book</h1>
         <span style="width:44px"></span>
       </header>
-      <button class="setup-book new-book" data-act="new-book">+ New Yardage Book</button>
+      <button class="setup-book new-book" data-act="new-book">+ New Caddie Scout Book</button>
       <button class="setup-book" data-act="import-book">Import Book</button>
       ${scoutImportOpen ? `<textarea data-import-text placeholder="Paste a shared book"></textarea><button class="setup-book" data-act="import-paste">Import Pasted Book</button>` : ""}
       <input id="book-file" type="file" accept="application/json,.json" hidden />
-      ${booksFrom === "round" ? `<button class="book-manage-row book-pick ${active?.bookId == null ? "on" : ""}" data-round-book="none"><span><strong>No Yardage Book</strong><small>Play this round without pins or hole notes</small></span></button>` : ""}
+      ${booksFrom === "round" ? `<button class="book-manage-row book-pick ${active?.bookId == null ? "on" : ""}" data-round-book="none"><span><strong>No Caddie Scout Book</strong><small>Play this round without pins or hole notes</small></span></button>` : ""}
       <div class="books-list">
         ${ordered.length ? ordered.map((book) => {
           const selectable = !roundCourse || book.courseId === roundCourse;
@@ -6224,7 +6321,7 @@ function renderBooks(): void {
             </button>
             <button class="book-delete" data-delete-book="${esc(book.id)}">Delete</button>
           </div>`;
-        }).join("") : `<p class="note">No yardage books yet.</p>`}
+        }).join("") : `<p class="note">No Caddie Scout Books yet.</p>`}
       </div>
       ${newBookDraft ? newBookPopupHtml() : ""}
     </main>`;
@@ -6281,7 +6378,7 @@ function renderBooks(): void {
       const id = el.dataset.deleteBook;
       if (!id) return;
       askConfirm({
-        title: "Delete Yardage Book?",
+        title: "Delete Caddie Scout Book?",
         body: "This removes the book from this device.",
         action: "Delete",
         tone: "danger",
@@ -6295,13 +6392,13 @@ function renderBooks(): void {
 function newBookPopupHtml(): string {
   if (!newBookDraft) return "";
   return `<div class="book-popup">
-    <div class="confirm-card" role="dialog" aria-modal="true" aria-label="New Yardage Book">
-      <strong>New Yardage Book</strong>
-      <p>Choose the course, then name the yardage book.</p>
+    <div class="confirm-card" role="dialog" aria-modal="true" aria-label="New Caddie Scout Book">
+      <strong>New Caddie Scout Book</strong>
+      <p>Choose the course, then name the Caddie Scout Book.</p>
       <div class="book-course-picks" role="group" aria-label="Course">
         ${courses.map((course) => `<button type="button" class="${newBookDraft?.courseId === course.id ? "on" : ""}" data-new-course="${esc(course.id)}">${esc(course.displayName)}</button>`).join("")}
       </div>
-      <input class="plan-input" data-new-book-name maxlength="48" placeholder="Yardage book name" value="${esc(newBookDraft.name)}" />
+      <input class="plan-input" data-new-book-name maxlength="48" placeholder="Caddie Scout Book name" value="${esc(newBookDraft.name)}" />
       <div class="confirm-actions">
         <button type="button" class="confirm-cancel" data-act="cancel-new-book">Cancel</button>
         <button type="button" class="confirm-go go" data-act="create-book">Create</button>
@@ -6332,7 +6429,7 @@ function bindNewBookPopup(): void {
     if (!newBookDraft) return;
     const name = (app().querySelector<HTMLInputElement>("[data-new-book-name]")?.value ?? newBookDraft.name).trim();
     if (!name) {
-      toast("Name this yardage book");
+      toast("Name this Caddie Scout Book");
       return;
     }
     const book = createBook(newBookDraft.courseId, name, books);
@@ -6392,19 +6489,19 @@ function renderStartSheet(): void {
           ${bagButtons(profileButtons, startProfileId ?? "default", "data-start-profile")}
           <p class="start-help">Choose which player's bag and carry chart this round uses</p>
         </section>
-        <div class="start-kicker"><span>YARDAGE BOOK</span><span>${courseBooks.length ? `${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} · Optional` : "Optional"}</span></div>
+        <div class="start-kicker"><span>CADDIE SCOUT BOOK</span><span>${courseBooks.length ? `${courseBooks.length} book${courseBooks.length === 1 ? "" : "s"} · Optional` : "Optional"}</span></div>
         <section class="start-card">
           ${prefs.courseId === SAMPLE_COURSE_ID && !hasSampleBook() ? `<button class="menu-row sample-book" data-act="load-sample">Load 18-Hole Sample</button>` : ""}
           ${courseBooks.length ? `<button class="book-row ${startBookId == null ? "on" : ""}" data-start-book="none">
               <i class="book-radio"></i>
-              <span><strong>No Yardage Book</strong><small>Play without pins or hole notes</small></span>
+              <span><strong>No Caddie Scout Book</strong><small>Play without pins or hole notes</small></span>
               ${startBookId == null ? `<span class="book-selected">SELECTED</span>` : ""}
             </button>${courseBooks.map((book) => `
             <button class="book-row ${startBookId === book.id ? "on" : ""}" data-start-book="${esc(book.id)}">
               <i class="book-radio"></i>
               <span><strong>${esc(book.name)}</strong><small>${holesCovered(book)} holes · ${book.shared ? "Shared with you" : `${pinCount(book)} pins`}</small></span>
               ${startBookId === book.id ? `<span class="book-selected">SELECTED</span>` : book.shared ? `<span>☺</span>` : ""}
-            </button>`).join("")}` : `<button class="book-row" data-act="yardage-book"><i class="book-radio"></i><span><strong>No yardage book · Scout one</strong><small>Optional — never blocks Start</small></span></button>`}
+            </button>`).join("")}` : `<button class="book-row" data-act="yardage-book"><i class="book-radio"></i><span><strong>No Caddie Scout Book · Scout one</strong><small>Optional — never blocks Start</small></span></button>`}
         </section>
         <div class="start-kicker"><span>ROUND MODE</span></div>
         <section class="start-card">
@@ -6429,6 +6526,7 @@ function renderStartSheet(): void {
   app().querySelectorAll<HTMLElement>("[data-start-profile]").forEach((el) => {
     el.addEventListener("click", () => {
       startProfileId = el.dataset.startProfile === "default" ? null : el.dataset.startProfile || null;
+      rememberMenuProfile(startProfileId);
       render();
     });
   });
@@ -6477,7 +6575,7 @@ function openScoutBook(id: string): void {
   const book = books.find((item) => item.id === id);
   if (!book) return;
   if (!courses.some((courseItem) => courseItem.id === book.courseId)) {
-    toast("That yardage book is for a course Talon doesn't have");
+    toast("That Caddie Scout Book is for a course Talon doesn't have");
     return;
   }
   prefs.courseId = book.courseId;
@@ -6519,7 +6617,7 @@ function scoutIsExpanded(): boolean {
   if (document.documentElement.classList.contains("kb-open")) return true;
   if (scoutSheet === "up") return true;
   if (scoutSheet === "down") return false;
-  return scoutTool === "plan" || scoutTool === "books" || scoutMenu != null || scoutEditId != null;
+  return scoutTool === "plan" || scoutTool === "books" || scoutMenu != null || scoutComposer === "pin";
 }
 
 function scoutFrameBottom(): number {
@@ -6579,15 +6677,13 @@ function scoutComposerHtml(): string {
     </div>`;
   }
   return `<div class="scout-composer" role="dialog" aria-label="Hole Plan">
-    <header class="plan-only"><div><strong>Hole ${scoutHole} Plan</strong><span>${esc(book?.name || "Yardage Book")} · ${saved}</span></div><button class="done-pill" data-act="close-composer">Done</button></header>
+    <header class="plan-only"><div><strong>Hole ${scoutHole} Plan</strong><span>${esc(book?.name || "Caddie Scout Book")} · ${saved}</span></div><button class="done-pill" data-act="close-composer">Done</button></header>
     <label>TEE TARGET</label>
     <input class="tee-narrow" data-plan="teeTarget" value="${esc(plan.teeTarget)}"${lock} />
-    <label>SAFE MISS</label>
-    <div class="scout-kinds">${(["L", "R", "Short", "Long"] as SafeMiss[]).map((miss) => `<button class="${plan.safeMiss === miss ? "on carry" : ""}" data-safe="${miss}"${lock}>${miss}</button>`).join("")}</div>
-    <label>SAFE MISS NOTE</label>
-    <input data-plan="safeMissNote" value="${esc(plan.safeMissNote)}"${lock} />
-    <label>GREEN NOTE</label>
-    <input data-plan="greenNote" value="${esc(plan.greenNote)}"${lock} />
+    <label>SAFE MISS FAIRWAY</label>
+    <div class="scout-kinds">${(["L", "R"] as FairwayMiss[]).map((miss) => `<button class="${plan.safeMissFairway.includes(miss) ? "on carry" : ""}" data-fairway-miss="${miss}"${lock}>${fairwayMissLabel(miss)}</button>`).join("")}</div>
+    <label>SAFE MISS GREEN</label>
+    <div class="scout-kinds">${(["L", "R", "Front", "Back"] as GreenMiss[]).map((miss) => `<button class="${plan.safeMissGreen.includes(miss) ? "on carry" : ""}" data-green-miss="${miss}"${lock}>${greenMissLabel(miss)}</button>`).join("")}</div>
     <label>NOTES</label>
     <textarea data-plan="notes"${lock}>${esc(plan.notes)}</textarea>
   </div>`;
@@ -6598,8 +6694,8 @@ function scoutGearHtml(): string {
   const courseName = course().displayName;
   const row = (act: string, icon: string, title: string, sub = "", disabled = false) =>
     `<button class="gear-row" data-act="${act}"${disabled ? " disabled" : ""}><span class="gear-ico">${icon}</span><span class="gear-copy"><strong>${title}</strong>${sub ? `<small>${sub}</small>` : ""}</span><span class="gear-chev" aria-hidden="true">›</span></button>`;
-  return `<div class="scout-gear-sheet" role="dialog" aria-label="Yardage Book">
-    <div class="gear-head"><button class="done-pill" data-act="close-gear">Done</button><div class="gear-title"><strong>Yardage Book</strong><span>${book ? `${esc(book.name)} · ${esc(courseName)}` : esc(courseName)}</span></div></div>
+  return `<div class="scout-gear-sheet" role="dialog" aria-label="Caddie Scout Book">
+    <div class="gear-head"><button class="done-pill" data-act="close-gear">Done</button><div class="gear-title"><strong>Caddie Scout Book</strong><span>${book ? `${esc(book.name)} · ${esc(courseName)}` : esc(courseName)}</span></div></div>
     <div class="gear-body">
       <div class="gear-card"><div class="lbl"><span>ACTIVE BOOK</span><small>${book ? `${esc(book.name)} · ${pinCount(book)} pins` : ""}</small></div>
         ${row("rename-book", GEAR_ICO.rename, "Rename Book", "", Boolean(book?.shared))}
@@ -6617,7 +6713,7 @@ function scoutGearHtml(): string {
 function pinSheetScreenHtml(): string {
   const book = activeBook();
   return `<div class="scout-composer pin-sheet-screen" role="dialog" aria-label="18-Hole Pin Sheet">
-    <header class="plan-only"><button data-act="pin-sheet-back">‹ Settings</button><div><strong>18-Hole Pin Sheet</strong><span>${esc(book?.name || "Yardage Book")}</span></div></header>
+    <header class="plan-only"><button data-act="pin-sheet-back">‹ Settings</button><div><strong>18-Hole Pin Sheet</strong><span>${esc(book?.name || "Caddie Scout Book")}</span></div></header>
     ${pinSheetHtml()}
   </div>`;
 }
@@ -6630,7 +6726,7 @@ function pinSheetHtml(): string {
     const fmb = frontMiddleBack(tee, hole, hole.pin);
     const pins = book?.pins.filter((pin) => pin.hole === i + 1) ?? [];
     const plan = planFor(book, i + 1);
-    return `<tr data-scout-hole="${i + 1}"><td>${i + 1}</td><td>${Math.round(fmb.front)}/${Math.round(fmb.middle)}/${Math.round(fmb.back)}</td><td>${esc(pins.map((pin) => pinChipLabel(pin.kind, null, pin.note)).join(", ") || "—")}</td><td>${esc(plan.notes || plan.teeTarget || plan.greenNote || "—")}</td></tr>`;
+    return `<tr data-scout-hole="${i + 1}"><td>${i + 1}</td><td>${Math.round(fmb.front)}/${Math.round(fmb.middle)}/${Math.round(fmb.back)}</td><td>${esc(pins.map((pin) => pinChipLabel(pin.kind, null, pin.note)).join(", ") || "—")}</td><td>${esc(plan.notes || plan.teeTarget || "—")}</td></tr>`;
   }).join("");
   return `<table class="pin-sheet"><thead><tr><th>Hole</th><th>F/M/B</th><th>Pins</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table>
     <p class="start-help">Tap a hole row to open it on the map.</p>`;
@@ -6655,11 +6751,11 @@ function renderScout(): void {
           <div class="scout-hole"><strong>Hole ${scoutHole}</strong><span>PAR ${hole.par} · ${yards} YD</span></div>
           <button class="live-step" data-scout-step="1" aria-label="Next hole">›</button>
         </div>
-        <button class="scout-gear" data-act="scout-gear" aria-label="Yardage book menu">${GEAR}</button>
+        <button class="scout-gear" data-act="scout-gear" aria-label="Caddie Scout Book menu">${GEAR}</button>
       </header>
-      <div class="book-line scout-bookname"><span class="book-dot">●</span> ${esc(book?.name || "No Yardage Book")} · ${book ? pinCount(book) : 0} pins</div>
+      <div class="book-line scout-bookname"><span class="book-dot">●</span> ${esc(book?.name || "No Caddie Scout Book")} · ${book ? pinCount(book) : 0} pins</div>
       <div class="hero-yards" id="scout-yards"></div>
-      <div class="scout-hint">Tap any pin to add note</div>
+      <div class="scout-hint">Tap a pin to select it, then drag to move</div>
       <div class="scout-dock">
         <div class="scout-kinds">
           <button class="${scoutKind === "carry" ? "on carry" : ""}" data-kind="carry"><span class="kind-mark carry">●</span> Carry</button>
@@ -6685,6 +6781,7 @@ function renderScout(): void {
         scoutTarget = next;
         scoutTargetHole = scoutHole;
       }
+      if (scoutEditId && scoutComposer !== "pin") scoutEditId = null;
       paintMapOverlays();
     },
   });
@@ -6725,7 +6822,7 @@ function updateScoutYards(): void {
 function refreshScoutWork(): void {
   const book = activeBook();
   const nameEl = app().querySelector(".scout-bookname");
-  if (nameEl) nameEl.innerHTML = `<span class="book-dot">●</span> ${esc(book?.name || "No Yardage Book")} · ${book ? pinCount(book) : 0} pins`;
+  if (nameEl) nameEl.innerHTML = `<span class="book-dot">●</span> ${esc(book?.name || "No Caddie Scout Book")} · ${book ? pinCount(book) : 0} pins`;
   if (screen === "scout" && (scoutComposer || scoutGear)) render();
 }
 
@@ -6745,7 +6842,7 @@ function saveScoutPinAtTarget(): void {
   const noteInput = app().querySelector<HTMLInputElement>("[data-scout-note]");
   if (noteInput) scoutNote = noteInput.value;
   if (!book) {
-    toast("Create or load a yardage book first");
+    toast("Create or load a Caddie Scout Book first");
     return;
   }
   if (book.shared) {
@@ -6766,7 +6863,7 @@ function bindScout(): void {
   app().querySelector("[data-act=exit-scout]")?.addEventListener("click", () => {
     askConfirm({
       title: "Are you sure?",
-      body: "Save this yardage book before leaving?",
+      body: "Save this Caddie Scout Book before leaving?",
       action: "Save",
       tone: "go",
       onConfirm: () => {
@@ -6817,17 +6914,27 @@ function bindScoutComposer(): void {
   app().querySelectorAll<HTMLElement>("[data-plan]").forEach((el) => {
     el.addEventListener("input", () => saveScoutPlan());
   });
-  app().querySelectorAll<HTMLElement>("[data-safe]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const book = activeBook();
-      if (!book || book.shared) return;
-      const plan = planFor(book, scoutHole);
-      plan.safeMiss = (el.dataset.safe as SafeMiss) || "";
-      book.plans[String(scoutHole)] = plan;
-      book.updatedAt = Date.now();
-      persist();
-      render();
-    });
+  const toggleMiss = (kind: "fairway" | "green", value: string) => {
+    const book = activeBook();
+    if (!book || book.shared) return;
+    const plan = planFor(book, scoutHole);
+    if (kind === "fairway" && (value === "L" || value === "R")) {
+      plan.safeMissFairway = plan.safeMissFairway.includes(value) ? plan.safeMissFairway.filter((item) => item !== value) : [...plan.safeMissFairway, value];
+    }
+    if (kind === "green" && (value === "L" || value === "R" || value === "Front" || value === "Back")) {
+      plan.safeMissGreen = plan.safeMissGreen.includes(value) ? plan.safeMissGreen.filter((item) => item !== value) : [...plan.safeMissGreen, value];
+    }
+    plan.safeMiss = "";
+    book.plans[String(scoutHole)] = plan;
+    book.updatedAt = Date.now();
+    persist();
+    render();
+  };
+  app().querySelectorAll<HTMLElement>("[data-fairway-miss]").forEach((el) => {
+    el.addEventListener("click", () => toggleMiss("fairway", el.dataset.fairwayMiss || ""));
+  });
+  app().querySelectorAll<HTMLElement>("[data-green-miss]").forEach((el) => {
+    el.addEventListener("click", () => toggleMiss("green", el.dataset.greenMiss || ""));
   });
   app().querySelector<HTMLInputElement>("[data-edit-note]")?.addEventListener("input", (event) => {
     const book = activeBook();
@@ -6914,13 +7021,11 @@ function saveScoutPlan(): void {
   if (!book || book.shared) return;
   const plan = planFor(book, scoutHole);
   const tee = app().querySelector<HTMLInputElement>("[data-plan=teeTarget]");
-  const miss = app().querySelector<HTMLInputElement>("[data-plan=safeMissNote]");
-  const green = app().querySelector<HTMLInputElement>("[data-plan=greenNote]");
   const notes = app().querySelector<HTMLTextAreaElement>("[data-plan=notes]");
   if (tee) plan.teeTarget = tee.value;
-  if (miss) plan.safeMissNote = miss.value;
-  if (green) plan.greenNote = green.value;
   if (notes) plan.notes = notes.value;
+  plan.safeMissNote = "";
+  plan.greenNote = "";
   book.plans[String(scoutHole)] = plan;
   book.updatedAt = Date.now();
   persist();
@@ -6939,11 +7044,11 @@ function duplicateActiveBook(): void {
 function importBookText(text: string): void {
   const imported = importSharedBook(text, books);
   if (!imported) {
-    toast("Could not import that yardage book");
+    toast("Could not import that Caddie Scout Book");
     return;
   }
   if (!courses.some((courseItem) => courseItem.id === imported.courseId)) {
-    toast("That yardage book is for a course Talon doesn't have");
+    toast("That Caddie Scout Book is for a course Talon doesn't have");
     return;
   }
   books.push(imported);
@@ -6997,7 +7102,7 @@ function renderProfiles(): void {
         <h1 style="margin:0;font-size:20px">Player Profiles</h1>
         <span style="width:44px"></span>
       </header>
-      <p class="note">Optional. Rounds and yardage books work with Default.</p>
+      <p class="note">Optional. Rounds and Caddie Scout Books work with Default.</p>
       <button class="menu-row" data-act="new-profile">New profile</button>
       ${profiles.map((profile) => `<button class="menu-row" data-edit-profile="${esc(profile.id)}">${esc(profile.name)}</button>`).join("")}
       ${editing ? `<section class="card profile-card">
@@ -7039,6 +7144,7 @@ function renderProfiles(): void {
   app().querySelector("[data-act=delete-profile]")?.addEventListener("click", () => {
     profiles = profiles.filter((profile) => profile.id !== profileEditId);
     if (startProfileId === profileEditId) startProfileId = null;
+    if (menuProfileId === profileEditId) rememberMenuProfile(null);
     if (roundsProfileFilter === profileEditId) roundsProfileFilter = "all";
     profileEditId = null;
     persist();
