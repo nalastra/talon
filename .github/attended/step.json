@@ -1,6 +1,6 @@
 {
-  "step": "06-chrome-ad-privacy-got-it",
-  "note": "Ad privacy screen now shows Got it. Tap Got it.",
+  "step": "07-tap-chrome-url-box",
+  "note": "Chrome new tab is visible. Tap Search or type URL.",
   "replay": [
     {"op": "shell_args", "args": ["wm", "size", "1248x1972"]},
     {"op": "shell_args", "args": ["wm", "density", "428"]},
@@ -10,9 +10,10 @@
     {"op": "tap", "x": 399, "y": 1582, "pause": 2.5},
     {"op": "wait", "seconds": 5},
     {"op": "tap", "x": 624, "y": 1662, "pause": 3},
-    {"op": "tap", "x": 1043, "y": 1801, "pause": 2.5}
+    {"op": "tap", "x": 1043, "y": 1801, "pause": 2.5},
+    {"op": "tap", "x": 914, "y": 1801, "pause": 3}
   ],
   "actions": [
-    {"op": "tap", "x": 914, "y": 1801, "pause": 3}
+    {"op": "tap", "x": 400, "y": 523, "pause": 2}
   ]
 }
