@@ -1,9 +1,6 @@
 name: Android emulator KVM check
 
 on:
-  push:
-    branches:
-      - cursor/android-emulator-kvm-check-7cd8
   workflow_dispatch:
 
 permissions:

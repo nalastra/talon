@@ -1,0 +1,12 @@
+{
+  "step": "01-boot-fold8-cover-portrait",
+  "note": "Set Galaxy Z Fold8 cover portrait, go Home, and capture. No install taps yet.",
+  "replay": [],
+  "actions": [
+    {"op": "shell_args", "args": ["wm", "size", "1248x1972"]},
+    {"op": "shell_args", "args": ["wm", "density", "428"]},
+    {"op": "wait", "seconds": 2},
+    {"op": "key", "code": "KEYCODE_HOME"},
+    {"op": "wait", "seconds": 2}
+  ]
+}
