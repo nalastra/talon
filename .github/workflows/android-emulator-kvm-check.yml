@@ -1,0 +1,228 @@
+name: Android emulator KVM check
+
+on:
+  push:
+    branches:
+      - cursor/android-emulator-kvm-check-7cd8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kvm-check:
+    name: Check KVM and boot emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check runner KVM and Android emulator acceleration
+        shell: bash
+        run: |
+          set -u
+          mkdir -p kvm-check-output
+          LOG="kvm-check-output/kvm-check.log"
+          exec > >(tee -a "$LOG") 2>&1
+
+          echo "=== Runner identity ==="
+          echo "runner.os=${RUNNER_OS:-}"
+          echo "runner.arch=${RUNNER_ARCH:-}"
+          uname -a
+          echo "os=$(uname -s)"
+          echo "arch=$(uname -m)"
+          echo "nproc=$(nproc)"
+          echo "user=$(id)"
+          echo "groups=$(id -Gn)"
+          free -h || true
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          echo "JAVA_HOME=${JAVA_HOME:-}"
+
+          echo
+          echo "=== /dev/kvm before udev ==="
+          if [ -e /dev/kvm ]; then
+            echo "KVM_EXISTS=yes"
+            ls -l /dev/kvm
+            if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+              echo "KVM_RW_BEFORE=yes"
+            else
+              echo "KVM_RW_BEFORE=no"
+            fi
+          else
+            echo "KVM_EXISTS=no"
+            ls -l /dev/kvm || true
+          fi
+
+          echo
+          echo "=== Enable KVM permissions ==="
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle || true
+            echo "=== /dev/kvm after udev ==="
+            ls -l /dev/kvm
+            if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+              echo "KVM_RW_AFTER=yes"
+            else
+              echo "KVM_RW_AFTER=no"
+            fi
+          else
+            echo "Skipping udev rule because /dev/kvm does not exist"
+            echo "KVM_RW_AFTER=no"
+          fi
+
+          echo
+          echo "=== Locate Android SDK tools ==="
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "SDK_ROOT=$SDK_ROOT"
+          ls -la "$SDK_ROOT" || true
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$(command -v sdkmanager || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+          echo "SDKMANAGER=$SDKMANAGER"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            echo "ACCEL_CHECK=sdkmanager-missing" | tee kvm-check-output/summary.txt
+            exit 1
+          fi
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          echo "AVDMANAGER=$AVDMANAGER"
+
+          echo
+          echo "=== Ensure SDK is writable ==="
+          if [ ! -w "$SDK_ROOT" ]; then
+            echo "SDK root is not writable; taking ownership for this job"
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_ROOT"
+          fi
+
+          echo
+          echo "=== Install emulator runtime packages if needed ==="
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            libpulse0 libnss3 libxcomposite1 libxcursor1 libxi6 libxtst6 \
+            libxdamage1 libxrandr2 libasound2t64 libxkbfile1 || \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            libpulse0 libnss3 libxcomposite1 libxcursor1 libxi6 libxtst6 \
+            libxdamage1 libxrandr2 libasound2 libxkbfile1
+
+          echo
+          echo "=== Install Android emulator and Google APIs x86_64 image if needed ==="
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-35" "system-images;android-35;google_apis;x86_64"
+
+          EMULATOR="$SDK_ROOT/emulator/emulator"
+          ADB="$SDK_ROOT/platform-tools/adb"
+          if [ ! -x "$EMULATOR" ]; then
+            echo "ERROR: emulator binary missing after install"
+            ls -la "$SDK_ROOT/emulator" || true
+            exit 1
+          fi
+          if [ ! -x "$ADB" ]; then
+            echo "ERROR: adb binary missing after install"
+            exit 1
+          fi
+          export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
+          echo "emulator=$EMULATOR"
+          "$EMULATOR" -version || true
+
+          echo
+          echo "=== emulator -accel-check ==="
+          set +e
+          "$EMULATOR" -accel-check
+          ACCEL_EXIT=$?
+          set -e
+          echo "ACCEL_CHECK_EXIT=$ACCEL_EXIT"
+          if [ "$ACCEL_EXIT" -eq 0 ]; then
+            echo "ACCEL_CHECK=usable"
+          else
+            echo "ACCEL_CHECK=not-usable"
+          fi
+
+          echo
+          echo "=== Boot short-lived emulator if acceleration works ==="
+          BOOTED=no
+          if [ "$ACCEL_EXIT" -eq 0 ]; then
+            export ANDROID_AVD_HOME="${HOME}/.android/avd"
+            mkdir -p "$ANDROID_AVD_HOME"
+            echo "no" | "$AVDMANAGER" create avd --force --name kvmcheck \
+              --package "system-images;android-35;google_apis;x86_64" \
+              --abi google_apis/x86_64
+            "$EMULATOR" -list-avds || true
+
+            "$EMULATOR" -avd kvmcheck \
+              -no-window -no-audio -no-boot-anim -no-snapshot \
+              -gpu swiftshader_indirect -accel on \
+              -memory 2048 -cores 2 \
+              > kvm-check-output/emulator.log 2>&1 &
+            EMU_PID=$!
+            echo "emulator_pid=$EMU_PID"
+
+            "$ADB" start-server
+            timeout 180 "$ADB" wait-for-device
+            echo "adb reports a device; waiting for sys.boot_completed"
+
+            BOOT_OK=no
+            for i in $(seq 1 120); do
+              BOOT="$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+              echo "boot_poll_$i sys.boot_completed=${BOOT:-}"
+              if [ "$BOOT" = "1" ]; then
+                BOOT_OK=yes
+                break
+              fi
+              if ! kill -0 "$EMU_PID" 2>/dev/null; then
+                echo "emulator process exited before boot completed"
+                break
+              fi
+              sleep 5
+            done
+
+            echo "=== adb devices ==="
+            "$ADB" devices -l
+            echo "sys.boot_completed=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            echo "ro.product.cpu.abi=$("$ADB" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
+            echo "ro.build.version.release=$("$ADB" shell getprop ro.build.version.release 2>/dev/null | tr -d '\r')"
+
+            echo "=== Shut down emulator ==="
+            "$ADB" emu kill || true
+            wait "$EMU_PID" || true
+            if [ "$BOOT_OK" = "yes" ]; then
+              BOOTED=yes
+              echo "EMULATOR_BOOTED=yes"
+            else
+              echo "EMULATOR_BOOTED=no"
+              echo "=== emulator.log tail ==="
+              tail -n 200 kvm-check-output/emulator.log || true
+            fi
+          else
+            echo "Skipping emulator boot because acceleration is not usable"
+            echo "EMULATOR_BOOTED=skipped"
+          fi
+
+          {
+            echo "KVM_EXISTS=$([ -e /dev/kvm ] && echo yes || echo no)"
+            echo "ACCEL_CHECK_EXIT=$ACCEL_EXIT"
+            echo "EMULATOR_BOOTED=$BOOTED"
+          } | tee kvm-check-output/summary.txt
+
+          if [ "$ACCEL_EXIT" -eq 0 ] && [ "$BOOTED" != "yes" ]; then
+            echo "Acceleration was usable, but the emulator did not reach sys.boot_completed"
+            exit 1
+          fi
+
+      - name: Upload KVM check output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-kvm-check
+          path: kvm-check-output/
+          if-no-files-found: warn
