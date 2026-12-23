@@ -533,7 +533,7 @@ def install_pwa(h: Harness) -> bool:
                 h.tap_node("install", node, f"confirm install {needle}")
                 break
     # Chrome usually asks again: Install / Cancel. The launcher may also ask to add the icon.
-    for step in range(8):
+    for step in range(12):
         time.sleep(1.2)
         nodes = h.dump_ui(f"install/after-install-{step}.xml")
         h.screenshot(f"install/after-install-{step}.png")
@@ -547,7 +547,11 @@ def install_pwa(h: Harness) -> bool:
                 h.tap_node("install", node, f"finish install dialog {node.label}")
                 tapped = True
                 break
-        if not tapped:
+        if not tapped and nodes:
+            # Keep waiting while Chrome or the launcher is still presenting the install UI.
+            blob = " ".join((n.text or n.desc or "") for n in nodes).lower()
+            if "add to home screen" in blob or "install app" in blob or "talon widget" in blob:
+                continue
             break
     webapk = ""
     for i in range(40):
@@ -557,7 +561,7 @@ def install_pwa(h: Harness) -> bool:
         nodes = h.dump_ui(f"install/poll-{i}.xml")
         for node in nodes:
             label = (node.text or node.desc or "").strip().lower()
-            if node.clickable and label in {"install", "add", "add automatically"}:
+            if node.clickable and label in {"install", "add", "add automatically", "add to home screen"}:
                 h.tap_node("install", node, f"late install dialog {node.label}")
         if new:
             webapk = sorted(new)[0]
