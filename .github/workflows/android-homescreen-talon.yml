@@ -83,7 +83,9 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "platform-tools" "emulator" "system-images;android-35;google_apis_playstore;x86_64"
-          echo "$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH" >/dev/null
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
           export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
           echo "=== emulator -accel-check ===" | tee homescreen-output/accel-check.txt
           "$SDK_ROOT/emulator/emulator" -accel-check | tee -a homescreen-output/accel-check.txt
@@ -134,6 +136,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
           python3 .github/scripts/android_homescreen_talon.py \
             --url "https://nalastra.github.io/talon/" \
             --out homescreen-output
@@ -142,6 +146,8 @@ jobs:
         if: always()
         shell: bash
         run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
           adb emu kill || true
           if [ -f homescreen-output/emulator.pid ]; then
             wait "$(cat homescreen-output/emulator.pid)" || true

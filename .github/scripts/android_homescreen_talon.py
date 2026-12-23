@@ -120,18 +120,26 @@ POSES = [
 ]
 
 
+def adb_bin() -> str:
+    sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or "/usr/local/lib/android/sdk"
+    candidate = os.path.join(sdk, "platform-tools", "adb")
+    if os.path.exists(candidate):
+        return candidate
+    return "adb"
+
+
 def run(cmd: list[str], timeout: int = 60, check: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, check=check)
 
 
 def adb(*args: str, timeout: int = 60) -> str:
-    proc = run(["adb", *args], timeout=timeout)
+    proc = run([adb_bin(), *args], timeout=timeout)
     out = (proc.stdout or "") + (proc.stderr or "")
     return out.replace("\r", "")
 
 
 def adb_ok(*args: str, timeout: int = 60) -> str:
-    proc = run(["adb", *args], timeout=timeout)
+    proc = run([adb_bin(), *args], timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"adb {' '.join(args)} failed: {proc.stdout} {proc.stderr}")
     return (proc.stdout or "").replace("\r", "")
@@ -194,7 +202,7 @@ class Harness:
     def screenshot(self, rel: str) -> str:
         path = self.out / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30)
+        proc = subprocess.run([adb_bin(), "exec-out", "screencap", "-p"], capture_output=True, timeout=30)
         path.write_bytes(proc.stdout)
         return rel
 
