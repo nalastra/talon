@@ -55,16 +55,21 @@ jobs:
           "$SDKMANAGER" --install "platform-tools" "emulator" "system-images;android-35;google_apis_playstore;x86_64"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
           export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           "$SDK_ROOT/emulator/emulator" -accel-check | tee attended-output/accel-check.txt
           echo "no" | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name talonattend \
             --package "system-images;android-35;google_apis_playstore;x86_64" \
             --abi google_apis_playstore/x86_64
-          CONFIG="$HOME/.android/avd/talonattend.avd/config.ini"
+          CONFIG="$ANDROID_AVD_HOME/talonattend.avd/config.ini"
+          test -f "$CONFIG"
           sed -i 's/^hw.lcd.width=.*/hw.lcd.width=3120/' "$CONFIG" || true
           sed -i 's/^hw.lcd.height=.*/hw.lcd.height=3120/' "$CONFIG" || true
           grep -q '^hw.lcd.width=' "$CONFIG" || echo 'hw.lcd.width=3120' >> "$CONFIG"
           grep -q '^hw.lcd.height=' "$CONFIG" || echo 'hw.lcd.height=3120' >> "$CONFIG"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
           "$SDK_ROOT/emulator/emulator" -avd talonattend \
             -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -accel on -skin 3120x3120 \
@@ -95,6 +100,7 @@ jobs:
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
           python3 .github/scripts/android_attended_step.py
 
       - name: Shut down emulator
@@ -103,6 +109,7 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           export PATH="$SDK_ROOT/emulator:$SDK_ROOT/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
           adb emu kill || true
 
       - name: Upload attended step artifacts
