@@ -1,11 +1,11 @@
 {
   "name": "Talon",
   "short_name": "Talon",
-  "description": "Golf GPS, live shot tracker, and post-round playback for Stockton and Lodi courses.",
+  "description": "Golf GPS, live shot tracker, and post-round playback for Stockton, Lodi, and Fallbrook courses.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
+  "orientation": "portrait",
   "background_color": "#0D131A",
   "theme_color": "#0D131A",
   "icons": [
