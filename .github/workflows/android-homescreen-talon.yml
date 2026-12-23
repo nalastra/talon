@@ -113,15 +113,15 @@ jobs:
           adb start-server
           timeout 180 adb wait-for-device
           for i in $(seq 1 120); do
-            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             echo "boot_poll_$i sys.boot_completed=${BOOT:-}"
             if [ "$BOOT" = "1" ]; then
               break
             fi
             sleep 5
           done
-          adb devices -l
-          BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+          adb devices -l || true
+          BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
           if [ "$BOOT" != "1" ]; then
             echo "Emulator did not reach sys.boot_completed"
             tail -n 200 homescreen-output/emulator.log || true
