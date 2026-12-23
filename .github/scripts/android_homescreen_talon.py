@@ -523,21 +523,47 @@ def install_pwa(h: Harness) -> bool:
     time.sleep(1.5)
     nodes = h.dump_ui("install/confirm.xml")
     h.screenshot("install/confirm.png")
-    for needle in ("Install", "Add", "Add to Home screen", "Create shortcut"):
-        node = h.find(nodes, needle)
-        if node and node.clickable:
-            h.tap_node("install", node, f"confirm install {needle}")
+    install_option = h.find(nodes, "option_install", "option_text_install")
+    if install_option:
+        h.tap_node("install", install_option, "choose Install rather than Create shortcut")
+    else:
+        for needle in ("Install", "Add to Home screen"):
+            node = h.find(nodes, needle)
+            if node:
+                h.tap_node("install", node, f"confirm install {needle}")
+                break
+    # Chrome usually asks again: Install / Cancel. The launcher may also ask to add the icon.
+    for step in range(8):
+        time.sleep(1.2)
+        nodes = h.dump_ui(f"install/after-install-{step}.xml")
+        h.screenshot(f"install/after-install-{step}.png")
+        tapped = False
+        for node in nodes:
+            label = (node.text or node.desc or "").strip().lower()
+            resid = node.resid.lower()
+            if not node.clickable:
+                continue
+            if label in {"install", "add", "add automatically", "add to home screen"} or resid.endswith("positive_button") or resid.endswith("button1"):
+                h.tap_node("install", node, f"finish install dialog {node.label}")
+                tapped = True
+                break
+        if not tapped:
             break
-    # Wait for WebAPK or shortcut.
     webapk = ""
     for i in range(40):
         pkgs = set(re.findall(r"package:(org\.chromium\.webapk\S+)", adb("shell", "pm", "list", "packages")))
         new = pkgs - before
         h.log(f"webapk poll {i}: {sorted(pkgs)}")
+        nodes = h.dump_ui(f"install/poll-{i}.xml")
+        for node in nodes:
+            label = (node.text or node.desc or "").strip().lower()
+            if node.clickable and label in {"install", "add", "add automatically"}:
+                h.tap_node("install", node, f"late install dialog {node.label}")
         if new:
             webapk = sorted(new)[0]
             break
         time.sleep(3)
+    (h.out / "install" / "logcat.txt").write_text(adb("logcat", "-d", "-t", "400"), encoding="utf-8")
     h.install_notes.append(f"webapk={webapk or 'none'}")
     h.install_notes.append(f"install_menu_tapped={installed_tap}")
     (h.out / "install" / "packages.txt").write_text(adb("shell", "pm", "list", "packages"), encoding="utf-8")
@@ -548,8 +574,19 @@ def install_pwa(h: Harness) -> bool:
     h.installed_url = h.url
     icon = h.find(home_nodes, "Talon")
     if not icon:
+        size = adb("shell", "wm", "size")
+        m = re.search(r"(\d+)x(\d+)", size.split("Override size:")[-1] if "Override size:" in size else size)
+        if m:
+            w, ht = int(m.group(1)), int(m.group(2))
+            adb("shell", "input", "swipe", str(w // 2), str(int(ht * 0.8)), str(w // 2), str(int(ht * 0.2)), "300")
+            time.sleep(1)
+            drawer_nodes = h.dump_ui("install/drawer.xml")
+            h.screenshot("install/drawer.png")
+            icon = h.find(drawer_nodes, "Talon")
+    if not icon:
         h.install_notes.append("Talon Home Screen icon was not present after the install attempt")
         return False
+    h.install_notes.append("Talon icon found after install")
     return True
 
 
@@ -1123,9 +1160,9 @@ def main() -> int:
                 device="emulator",
                 pose="install",
                 steps=f"Open {args.url} in Chrome and install to Home Screen",
-                happened="Install flow did not complete",
+                happened="; ".join(h.install_notes) or "Install flow did not complete",
                 should="Talon installs as a Home Screen app",
-                screenshot="install/page.png",
+                screenshot="install/home.png",
             )
             write_report(h)
             return 1
