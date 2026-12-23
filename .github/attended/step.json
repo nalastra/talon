@@ -1,15 +1,16 @@
 {
-  "step": "03-wait-chrome-welcome",
-  "note": "Chrome opened to the splash. The dump already lists Use without an account, but the screenshot still showed the logo. Wait and capture the welcome screen before tapping.",
+  "step": "04-use-without-account",
+  "note": "Chrome welcome is visible. Tap Use without an account.",
   "replay": [
     {"op": "shell_args", "args": ["wm", "size", "1248x1972"]},
     {"op": "shell_args", "args": ["wm", "density", "428"]},
     {"op": "wait", "seconds": 2},
     {"op": "key", "code": "KEYCODE_HOME"},
     {"op": "wait", "seconds": 2},
-    {"op": "tap", "x": 399, "y": 1582, "pause": 2.5}
+    {"op": "tap", "x": 399, "y": 1582, "pause": 2.5},
+    {"op": "wait", "seconds": 5}
   ],
   "actions": [
-    {"op": "wait", "seconds": 5}
+    {"op": "tap", "x": 624, "y": 1662, "pause": 3}
   ]
 }
