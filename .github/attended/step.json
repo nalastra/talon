@@ -1,6 +1,6 @@
 {
-  "step": "07-tap-chrome-url-box",
-  "note": "Chrome new tab is visible. Tap Search or type URL.",
+  "step": "08-type-talon-url",
+  "note": "Chrome URL bar is focused and visible at the top. Type the GitHub Pages URL and press Enter.",
   "replay": [
     {"op": "shell_args", "args": ["wm", "size", "1248x1972"]},
     {"op": "shell_args", "args": ["wm", "density", "428"]},
@@ -11,9 +11,11 @@
     {"op": "wait", "seconds": 5},
     {"op": "tap", "x": 624, "y": 1662, "pause": 3},
     {"op": "tap", "x": 1043, "y": 1801, "pause": 2.5},
-    {"op": "tap", "x": 914, "y": 1801, "pause": 3}
+    {"op": "tap", "x": 914, "y": 1801, "pause": 3},
+    {"op": "tap", "x": 400, "y": 523, "pause": 2}
   ],
   "actions": [
-    {"op": "tap", "x": 400, "y": 523, "pause": 2}
+    {"op": "text", "value": "https://nalastra.github.io/talon/", "pause": 1.5},
+    {"op": "key", "code": "KEYCODE_ENTER", "pause": 6}
   ]
 }
