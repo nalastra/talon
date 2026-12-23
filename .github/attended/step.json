@@ -1,6 +1,6 @@
 {
-  "step": "05-chrome-ad-privacy-more",
-  "note": "Chrome ad privacy screen is visible. Tap More to continue.",
+  "step": "06-chrome-ad-privacy-got-it",
+  "note": "Ad privacy screen now shows Got it. Tap Got it.",
   "replay": [
     {"op": "shell_args", "args": ["wm", "size", "1248x1972"]},
     {"op": "shell_args", "args": ["wm", "density", "428"]},
@@ -9,9 +9,10 @@
     {"op": "wait", "seconds": 2},
     {"op": "tap", "x": 399, "y": 1582, "pause": 2.5},
     {"op": "wait", "seconds": 5},
-    {"op": "tap", "x": 624, "y": 1662, "pause": 3}
+    {"op": "tap", "x": 624, "y": 1662, "pause": 3},
+    {"op": "tap", "x": 1043, "y": 1801, "pause": 2.5}
   ],
   "actions": [
-    {"op": "tap", "x": 1043, "y": 1801, "pause": 2.5}
+    {"op": "tap", "x": 914, "y": 1801, "pause": 3}
   ]
 }
