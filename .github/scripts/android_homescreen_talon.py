@@ -407,34 +407,24 @@ def dismiss_system_dialogs(h: Harness, pose: str) -> None:
     for _ in range(8):
         nodes = h.dump_ui(f"{pose}/sys-dialog.xml")
         tapped = False
-        for needle in (
-            "While using the app",
-            "Allow",
-            "Only this time",
-            "Don't allow",
-            "No thanks",
-            "Got it",
-            "Accept & continue",
-            "Accept and continue",
-            "Use without an account",
-            "No Thanks",
-            "Skip",
-            "Cancel",
-            "Close",
-        ):
-            node = h.find(nodes, needle)
-            if node and node.clickable:
-                # Don't cancel Talon confirm dialogs here unless it is a system package.
-                if node.package.startswith("com.android.chrome") or node.package.startswith("com.google") or "permission" in node.package or node.package.startswith("com.android.permission"):
-                    h.tap_node(pose, node, f"dismiss system dialog {needle}")
-                    tapped = True
-                    break
-        if not tapped:
-            # Chrome FRE often uses these exact labels even if package is chrome.
-            for needle in ("Accept & continue", "Use without an account", "No thanks", "Got it"):
-                if h.tap_match(pose, nodes, f"chrome fre {needle}", needle):
-                    tapped = True
-                    break
+        exact = {
+            "while using the app",
+            "allow",
+            "only this time",
+            "don't allow",
+            "no thanks",
+            "got it",
+            "accept & continue",
+            "accept and continue",
+            "use without an account",
+            "skip",
+        }
+        for node in nodes:
+            label = (node.text or node.desc or "").strip().lower()
+            if label in exact and node.clickable:
+                h.tap_node(pose, node, f"dismiss system dialog {node.label}")
+                tapped = True
+                break
         if not tapped:
             break
 
@@ -455,7 +445,20 @@ def chrome_open_url(h: Harness, url: str) -> None:
     )
     time.sleep(4)
     dismiss_system_dialogs(h, "install")
-    # Type URL if Chrome did not navigate.
+    # FRE can consume the first VIEW intent, so open the URL again after Chrome is ready.
+    adb(
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        url,
+        "-n",
+        "com.android.chrome/com.google.android.apps.chrome.Main",
+    )
+    time.sleep(5)
+    dismiss_system_dialogs(h, "install")
     nodes = h.dump_ui("install/chrome-open.xml")
     h.screenshot("install/chrome-open.png")
     blob = " ".join(n.label for n in nodes).lower()
@@ -466,7 +469,13 @@ def chrome_open_url(h: Harness, url: str) -> None:
             adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
             h.type_text(url)
             h.key("KEYCODE_ENTER")
-            time.sleep(4)
+            time.sleep(5)
+    for _ in range(10):
+        nodes = h.dump_ui("install/wait-page.xml")
+        blob = " ".join(n.label for n in nodes).lower()
+        if "nalastra.github.io/talon" in blob or "talon" in blob:
+            break
+        time.sleep(2)
 
 
 def install_pwa(h: Harness) -> bool:
@@ -530,12 +539,17 @@ def install_pwa(h: Harness) -> bool:
             break
         time.sleep(3)
     h.install_notes.append(f"webapk={webapk or 'none'}")
+    h.install_notes.append(f"install_menu_tapped={installed_tap}")
     (h.out / "install" / "packages.txt").write_text(adb("shell", "pm", "list", "packages"), encoding="utf-8")
     h.key("KEYCODE_HOME")
     time.sleep(1)
     h.screenshot("install/home.png")
-    h.dump_ui("install/home.xml")
+    home_nodes = h.dump_ui("install/home.xml")
     h.installed_url = h.url
+    icon = h.find(home_nodes, "Talon")
+    if not icon:
+        h.install_notes.append("Talon Home Screen icon was not present after the install attempt")
+        return False
     return True
 
 

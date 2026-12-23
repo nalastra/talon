@@ -95,6 +95,16 @@ jobs:
           echo "no" | "$AVDMANAGER" create avd --force --name talonhome \
             --package "system-images;android-35;google_apis_playstore;x86_64" \
             --abi google_apis_playstore/x86_64
+          CONFIG="$HOME/.android/avd/talonhome.avd/config.ini"
+          if [ -f "$CONFIG" ]; then
+            sed -i 's/^hw.lcd.width=.*/hw.lcd.width=3120/' "$CONFIG" || true
+            sed -i 's/^hw.lcd.height=.*/hw.lcd.height=3120/' "$CONFIG" || true
+            grep -q '^hw.lcd.width=' "$CONFIG" || echo 'hw.lcd.width=3120' >> "$CONFIG"
+            grep -q '^hw.lcd.height=' "$CONFIG" || echo 'hw.lcd.height=3120' >> "$CONFIG"
+            grep -q '^hw.lcd.density=' "$CONFIG" || echo 'hw.lcd.density=480' >> "$CONFIG"
+            echo "=== AVD display config ==="
+            grep -E 'hw.lcd|skin' "$CONFIG" || true
+          fi
           "$SDK_ROOT/emulator/emulator" -list-avds
 
       - name: Boot hardware-accelerated emulator
@@ -107,6 +117,7 @@ jobs:
           "$SDK_ROOT/emulator/emulator" -avd talonhome \
             -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -accel on \
+            -skin 3120x3120 \
             -memory 4096 -cores 2 \
             > homescreen-output/emulator.log 2>&1 &
           echo $! > homescreen-output/emulator.pid
