@@ -57,8 +57,9 @@ def run_action(action: dict) -> None:
         time.sleep(float(action.get("pause", 0.6)))
     elif op == "text":
         value = str(action["value"]).replace(" ", "%s")
-        quoted = "'" + value.replace("'", "'\\''") + "'"
-        adb("shell", "input", "text", quoted)
+        if action.get("quote", True):
+            value = "'" + value.replace("'", "'\\''") + "'"
+        adb("shell", "input", "text", value)
         time.sleep(float(action.get("pause", 0.5)))
     elif op == "shell":
         adb("shell", *str(action["cmd"]).split())
