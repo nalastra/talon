@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { fairwayMissLayout, fairwayMissX, fairwayPlotY, fairwayScale, spreadFairwayDots, spreadRadialMarks } from "../src/dispersionPlot";
+import { fairwayMissLayout, fairwayPlotY, fairwayScale, spreadFairwayDots, spreadRadialMarks } from "../src/dispersionPlot";
 import { bagForProfile, carryChart, createProfile, defaultBag, roundProfileId } from "../src/profiles";
 import {
   chooseClub,
@@ -224,8 +224,6 @@ describe("fairway yardage-preserving spread", () => {
     for (let i = 0; i < dots.length; i++) {
       assert.ok(Math.abs(spread[i].y - yFor(dots[i].yards)) < 0.01, `hole ${dots[i].hole} left its yardage`);
     }
-    assert.ok(Math.abs(spread[3].x - fairwayMissX("left", 12, layout)) < 0.01);
-    assert.ok(Math.abs(spread[4].x - fairwayMissX("left", 12, layout)) < 0.01);
     for (let i = 0; i < 3; i++) {
       for (let j = i + 1; j < 3; j++) {
         const gap = Math.hypot(spread[i].x - spread[j].x, spread[i].y - spread[j].y);
@@ -235,7 +233,7 @@ describe("fairway yardage-preserving spread", () => {
     }
     assert.ok(spread[3].x < layout.cx - layout.stripHalf);
     assert.ok(spread[4].x < layout.cx - layout.stripHalf);
-    assert.ok(Math.abs(spread[3].x - spread[4].x) < 0.01, "left misses stayed on their true miss distance");
+    assert.ok(Math.hypot(spread[3].x - spread[4].x, spread[3].y - spread[4].y) >= 16, "nearby left misses stay separated");
   });
 
   it("fans a same-yardage fairway cluster across the lane without moving yardage", () => {
@@ -262,8 +260,8 @@ describe("fairway yardage-preserving spread", () => {
 
 describe("V1.8 shell and lag backlog", () => {
   it("bumps the service worker shell cache to v13", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v27/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v27/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v42/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v42/);
   });
 
   it("keeps the expanded lag plot on the active bucket and resets lag state", () => {
@@ -318,7 +316,7 @@ describe("V1.8 review fixes", () => {
     assert.match(app, /suggestClub\(Math\.max\(1, yardsBetween\(at, hs\.pin\)\), bagClubs\(\), lie\)/);
     assert.doesNotMatch(app, /suggestClub\([^)]*settings\.clubs/);
     assert.match(app, /if \(!settings\.tournamentMode\) \{\s*void fetchWind/);
-    assert.match(app, /function clubToLog\(\): string \{[\s\S]*tournamentOn\(\)\) return bagClubs\(\)\[0\]\?\.name \?\? "7i"/);
+    assert.match(app, /tournamentOn\(\)\s*\?\s*\(bagClubs\(\)\[0\]\?\.name \?\? "7i"\)/);
     assert.match(app, /placeHold: !caddieOn\(\) &&/);
   });
 
@@ -371,8 +369,9 @@ describe("V1.8 review fixes", () => {
 
   it("keeps zero-carry clubs editable and clears a deleted profile filter", () => {
     const app = readFileSync("src/app.ts", "utf8");
-    assert.match(app, /editing\.clubs\.filter\(\(club\) => club\.id !== "pt"\)/);
-    assert.match(app, /if \(roundsProfileFilter === profileEditId\) roundsProfileFilter = "all"/);
+    assert.match(app, /visibleBag\(/);
+    assert.match(app, /Delete profile/);
+    assert.match(app, /if \(roundsProfileFilter === profile\.id\) roundsProfileFilter = "all"/);
     assert.match(app, /data-plan="teeTarget"/);
     assert.match(app, /data-plan="notes"/);
     assert.doesNotMatch(app, /data-plan="greenNote"/);

@@ -28,7 +28,12 @@ export type Screen =
   | "start"
   | "scout"
   | "profiles"
-  | "books";
+  | "books"
+  | "career"
+  | "bag"
+  | "club"
+  | "gameplan"
+  | "strategy";
 
 export interface TeeSet {
   id: string;
@@ -153,6 +158,8 @@ export interface HoleScore {
   putts: number;
   pin: LatLng;
   holed: boolean;
+  /** Strokes on this hole count in the running score after leaving it. The hole stays open for more shots. */
+  counted?: boolean;
   card?: HoleCard;
 }
 

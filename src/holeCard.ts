@@ -54,9 +54,16 @@ export function autoGir(hole: HoleScore, data: HoleData, course: CourseData): bo
   return last.endLie === "green" || last.lie === "green" || detectLie(last.end, data, course) === "green";
 }
 
-export function scoreBadge(strokes: number, par: number): string {
+export function holeResultReady(hole: Pick<HoleScore, "holed" | "card" | "counted">): boolean {
+  return Boolean(hole.card?.saved) || Boolean(hole.holed) || Boolean(hole.counted);
+}
+
+export function scoreBadge(strokes: number, par: number, saved = true): string {
+  if (!saved) return "";
+  if (strokes === 1 && par === 3) return "HOLE IN ONE";
   const diff = strokes - par;
-  if (diff <= -2) return "EAGLE";
+  if (diff <= -3) return "ALBATROSS";
+  if (diff === -2) return "EAGLE";
   if (diff === -1) return "BIRDIE";
   if (diff === 0) return "PAR";
   if (diff === 1) return "BOGEY";

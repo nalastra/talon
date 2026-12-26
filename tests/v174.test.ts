@@ -12,7 +12,8 @@ const courses = parseCourseFile(raw);
 
 describe("course green geometry", () => {
   it("keeps front <= mid <= back and the pin on the mapped green for every hole", () => {
-    assert.equal(courses.length, 3);
+    assert.equal(courses.length, 4);
+    assert.ok(courses.some((course) => course.id === "pala-mesa"));
     for (const course of courses) {
       assert.equal(course.holes.length, 18);
       for (const hole of course.holes) {

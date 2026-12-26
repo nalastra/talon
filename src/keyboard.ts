@@ -16,6 +16,46 @@ export function keyboardVisibleHeight(viewportHeight: number, innerHeight: numbe
   return Math.min(viewportHeight, Math.max(120, innerHeight - inset));
 }
 
+function overlayKeyboard(): boolean {
+  const standalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+  const touch = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
+  return standalone || touch;
+}
+
+function estimatedKeyboard(): number {
+  return Math.round(Math.min(window.innerHeight * 0.46, 340));
+}
+
+function keyboardCover(): number {
+  const vv = window.visualViewport;
+  if (!vv) return estimatedKeyboard();
+  const measured = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
+  if (measured >= 120) return measured;
+  return overlayKeyboard() ? estimatedKeyboard() : measured;
+}
+
+function revealFocusedField(): void {
+  const focused = document.activeElement;
+  if (!typingTarget(focused)) return;
+  const accessory = document.querySelector<HTMLElement>(".kb-accessory");
+  const cover = keyboardCover() + (accessory ? accessory.offsetHeight + 8 : 12);
+  const visibleBottom = window.innerHeight - cover;
+  const rect = focused.getBoundingClientRect();
+  if (rect.bottom <= visibleBottom - 8 && rect.top >= 8) return;
+  const scroller = focused.closest<HTMLElement>(".screen.scroll, .start-screen, .scout-composer, .book-popup .confirm-card, .profile-scroll, .plan-sheet");
+  if (scroller) {
+    const delta = rect.bottom - (visibleBottom - 12);
+    scroller.scrollTop += delta;
+  }
+  focused.scrollIntoView({ block: "center", inline: "nearest" });
+  const again = focused.getBoundingClientRect();
+  if (again.bottom > visibleBottom - 8 && scroller) {
+    scroller.scrollTop += again.bottom - (visibleBottom - 12);
+  }
+}
+
 function applyKeyboard(scrollFocused: boolean): void {
   const root = document.documentElement;
   const vv = window.visualViewport;
@@ -26,18 +66,12 @@ function applyKeyboard(scrollFocused: boolean): void {
     return;
   }
   let inset = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
-  const standalone =
-    window.matchMedia("(display-mode: standalone)").matches ||
-    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-  if (inset < 120 && standalone) inset = Math.round(Math.min(window.innerHeight * 0.46, 340));
+  if (inset < 120 && overlayKeyboard()) inset = estimatedKeyboard();
   root.style.setProperty("--kb-inset", `${Math.round(inset)}px`);
   const visibleHeight = keyboardVisibleHeight(vv.height, window.innerHeight, inset);
   root.style.setProperty("--vvh", `${Math.round(visibleHeight)}px`);
   root.classList.toggle("kb-open", inset > 24);
-  const focused = document.activeElement;
-  if (scrollFocused && typingTarget(focused)) {
-    focused.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
+  if (scrollFocused) revealFocusedField();
 }
 
 export function installKeyboardAvoidance(): void {
@@ -46,10 +80,14 @@ export function installKeyboardAvoidance(): void {
   document.addEventListener("focusin", () => {
     scrollAfterFocus = true;
     requestAnimationFrame(() => applyKeyboard(true));
+    window.setTimeout(() => applyKeyboard(true), 280);
   });
   document.addEventListener("focusout", () => {
     scrollAfterFocus = false;
     window.setTimeout(() => applyKeyboard(false), 40);
+  });
+  document.addEventListener("input", () => {
+    if (keyboardOpen()) revealFocusedField();
   });
   window.visualViewport?.addEventListener("resize", () => {
     const shouldScroll = scrollAfterFocus;
@@ -79,10 +117,7 @@ export function lockComposerViewport(): void {
   }
   if (keyboardOpen() && vv.scale <= 1.01) {
     let inset = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
-    const standalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-    if (inset < 120 && standalone) inset = Math.round(Math.min(window.innerHeight * 0.46, 340));
+    if (inset < 120 && overlayKeyboard()) inset = estimatedKeyboard();
     const visibleHeight = keyboardVisibleHeight(vv.height, window.innerHeight, inset);
     root.style.setProperty("--vvh", `${Math.round(visibleHeight)}px`);
   } else {

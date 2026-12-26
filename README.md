@@ -1,10 +1,11 @@
 # Talon
 
-Offline golf GPS, live shot tracking, and post-round playback for three Stockton and Lodi courses:
+Offline golf GPS, live shot tracking, and post-round playback for four courses:
 
 - The Reserve at Spanos Park
 - Micke Grove Golf Links
 - Swenson Park Championship 18
+- Pala Mesa Resort
 
 ## Run
 

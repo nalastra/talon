@@ -4,22 +4,41 @@ import {
   detectLie,
   fairwayApproachBearing,
   fairwayApproachPoint,
+  bearingDeg,
   frontMiddleBack,
   lieLabel,
   nearestPointOnPolygon,
   pointInPolygon,
   yardsBetween,
+  formatYards,
+  unitSuffix,
 } from "../geo";
 import { TILE_CACHE } from "../offline";
 import { clubMark } from "../clubMark";
-import type { CourseData, HoleData, LatLng, MapMode, Shot } from "../types";
+import type { CourseData, HoleData, LatLng, MapMode, Shot, Units } from "../types";
 import { MERC_Z, mercator as merc, projectPoint, unprojectPoint, unmercator as unmerc, zoomAbout } from "./project";
 import { fallbackProvider, isPlaceholderTile, satelliteProvider } from "./tileProvider";
+import { TILE_CACHE_LIMIT, evictLru, satelliteTileZoom, touchLru } from "./tileZoom";
 
 const TILE = 256;
 const MAX_Z = satelliteProvider.maxNativeZoom;
 
 export type MapView = "hole" | "green" | "edit";
+
+export interface StrategyOverlay {
+  origin: LatLng;
+  safe: LatLng;
+  attack: LatLng;
+  pin: LatLng;
+  carryYards: number[];
+  throughYards?: number | null;
+  safeClub?: string;
+  attackClub?: string;
+  safeLeave?: number;
+  safeFwy?: number | null;
+  attackYards?: number;
+  attackFwy?: number | null;
+}
 
 export interface TracerShot {
   start: LatLng;
@@ -75,6 +94,9 @@ interface TileRec {
   drawX: number;
   drawY: number;
   readyAt: number;
+  startedAt: number;
+  loadGen: number;
+  retries: number;
   objectUrl?: string;
 }
 
@@ -86,12 +108,16 @@ export class HoleMap {
   private pin: LatLng | null = null;
   private player: LatLng | null = null;
   private target: LatLng | null = null;
+  private strategyOverlay: StrategyOverlay | null = null;
+  private caddieFocus = false;
   private mode: MapMode = "sat";
   private view: MapView = "hole";
   private rotation = 0;
   private center: LatLng = { lat: 0, lng: 0 };
   private scale = 1;
   private tiles = new Map<string, TileRec>();
+  private frameTiles = new Set<string>();
+  private mapPills: Array<{ x: number; y: number; w: number; h: number }> = [];
   private raf = 0;
   private dragging: "none" | "target" | "player" | "pan" | "pin" | "shot" | "putt" = "none";
   private lastPtr = { x: 0, y: 0 };
@@ -143,6 +169,7 @@ export class HoleMap {
   private downAt = 0;
   private longPress = 0;
   private sharpenPending = false;
+  private gradedTiles = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
   private wasMultiTouch = false;
   private multiTouchTimer = 0;
   private targetDragOrigin: LatLng | null = null;
@@ -159,7 +186,17 @@ export class HoleMap {
   private tileFadePending = false;
   private puttLabelBorn = new Map<string, number>();
   private settleTimer = 0;
+  private sizeRetries = 0;
   private sizeObserver: ResizeObserver | null = null;
+  private boundHost: HTMLElement | null = null;
+  private hostContextMenu = (event: Event) => event.preventDefault();
+  private hostTouchStart = (event: TouchEvent) => this.onTouchStart(event);
+  private hostTouchMove = (event: TouchEvent) => this.onTouchMove(event);
+  private hostTouchEnd = (event: TouchEvent) => this.onTouchEnd(event);
+  private hostTouchCancel = (event: TouchEvent) => {
+    this.onTouchEnd(event);
+    if (event.touches.length === 0) this.resetInteraction();
+  };
   private sightlineHold = false;
   private sightlineArmed = false;
   private sightlineDown = { x: 0, y: 0 };
@@ -170,11 +207,13 @@ export class HoleMap {
   private showApproach = true;
   private puttPlace = false;
   private editShots = false;
+  private tapShots = false;
   private puttEdit = true;
   private pinEdit = true;
   private scoutTap = false;
   private greenTapPin = false;
   private frameMode: "overview" | "approach" = "overview";
+  private units: Units = "yards";
   private fitted = false;
   private cameraHold: { center: LatLng; scale: number; rotation: number; until: number } | null = null;
   private dragMoved = false;
@@ -219,7 +258,47 @@ export class HoleMap {
     window.removeEventListener("blur", this.onBackground);
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.visualViewport?.removeEventListener("resize", this.onResume);
+    this.unbindHost();
     if (this.canvas.parentElement) this.canvas.replaceWith(this.canvas.cloneNode(false));
+  }
+
+  canvasElement(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  /** Move the live canvas into a rebuilt map host without dropping pan, zoom, or tiles. */
+  reattachHost(): void {
+    this.bindHost();
+    this.resize();
+  }
+
+  private unbindHost(): void {
+    const host = this.boundHost;
+    if (!host) return;
+    host.removeEventListener("contextmenu", this.hostContextMenu);
+    host.removeEventListener("touchstart", this.hostTouchStart, true);
+    host.removeEventListener("touchmove", this.hostTouchMove, true);
+    host.removeEventListener("touchend", this.hostTouchEnd, true);
+    host.removeEventListener("touchcancel", this.hostTouchCancel, true);
+    this.boundHost = null;
+  }
+
+  private bindHost(): void {
+    const host = this.canvas.parentElement ?? this.canvas;
+    if (this.boundHost === host) return;
+    this.unbindHost();
+    this.sizeObserver?.disconnect();
+    this.sizeObserver = null;
+    host.addEventListener("contextmenu", this.hostContextMenu);
+    host.addEventListener("touchstart", this.hostTouchStart, { capture: true, passive: false });
+    host.addEventListener("touchmove", this.hostTouchMove, { capture: true, passive: false });
+    host.addEventListener("touchend", this.hostTouchEnd, { capture: true, passive: false });
+    host.addEventListener("touchcancel", this.hostTouchCancel, { capture: true, passive: false });
+    this.boundHost = host;
+    if (typeof ResizeObserver !== "undefined") {
+      this.sizeObserver = new ResizeObserver(() => this.onHostResize());
+      this.sizeObserver.observe(host);
+    }
   }
 
   setScene(args: {
@@ -256,12 +335,14 @@ export class HoleMap {
     showApproach?: boolean;
     puttPlace?: boolean;
     editShots?: boolean;
+    tapShots?: boolean;
     puttEdit?: boolean;
     pinEdit?: boolean;
     frameMode?: "overview" | "approach";
     scoutTap?: boolean;
     greenTapPin?: boolean;
     camera?: { center: LatLng; scale: number; rotation: number };
+    units?: Units;
   }): void {
     const holeChanged = this.hole?.number !== args.hole.number || this.course?.id !== args.course.id;
     const nextTop = args.frameTop ?? 0;
@@ -274,12 +355,14 @@ export class HoleMap {
     this.frameBottom = nextBottom;
     this.frameLeft = nextLeft;
     this.frameRight = nextRight;
+    if (holeChanged) this.retryIncompleteTiles();
     this.course = args.course;
     this.hole = args.hole;
     this.pin = args.pin;
     this.player = args.player;
     this.target = args.target;
     this.mode = args.mode;
+    this.units = args.units ?? this.units;
     this.demoDrag = args.demoDrag;
     this.view = nextView;
     this.playbackShots = args.playbackShots ?? [];
@@ -302,6 +385,7 @@ export class HoleMap {
     if (args.showApproach !== undefined) this.showApproach = args.showApproach;
     if (args.puttPlace !== undefined) this.puttPlace = args.puttPlace;
     if (args.editShots !== undefined) this.editShots = args.editShots;
+    if (args.tapShots !== undefined) this.tapShots = args.tapShots;
     if (args.puttEdit !== undefined) this.puttEdit = args.puttEdit;
     if (args.pinEdit !== undefined) this.pinEdit = args.pinEdit;
     if (args.scoutTap !== undefined) this.scoutTap = args.scoutTap;
@@ -330,7 +414,10 @@ export class HoleMap {
     }
     if (args.editPoint && this.view === "edit") this.center = { ...args.editPoint };
     // A mid-zoom refit snaps the hole camera and then the green tween, which reads as a jump.
-    if (shouldFit) this.fitView();
+    if (shouldFit) {
+      this.fitView();
+      this.keepAimInFrame();
+    }
     if (args.camera) {
       this.center = { ...args.camera.center };
       this.scale = args.camera.scale;
@@ -341,7 +428,9 @@ export class HoleMap {
       if (tracerZoom <= 0 || holeChanged) this.rememberTracerHoleCam();
       this.syncTracerCamera(this.tracer);
     }
-    this.requestDraw();
+    if (this.width < 2 || this.height < 2) this.resize();
+    if (holeChanged) this.paintNow();
+    else this.requestDraw();
   }
 
   setMapMode(mode: MapMode): void {
@@ -573,7 +662,11 @@ export class HoleMap {
     };
     // A backgrounded iOS tab can report a collapsed box. Keep the last good size
     // so the bitmap is not rebuilt into a stretched sliver.
-    if (rect.width < 2 || rect.height < 2) return;
+    if (rect.width < 2 || rect.height < 2) {
+      this.scheduleSizeRetry();
+      return;
+    }
+    this.sizeRetries = 0;
     const nextDpr = Math.min(window.devicePixelRatio || 1, 3);
     const nextW = Math.max(1, Math.round(rect.width));
     const nextH = Math.max(1, Math.round(rect.height));
@@ -601,14 +694,25 @@ export class HoleMap {
       this.scale = hold.scale;
       this.rotation = hold.rotation;
       this.fitted = true;
-    } else if (this.hole && sizeChanged && !this.placeFocus && !this.shotAdjust && !this.puttAdjust) this.fitView();
+    } else if (this.hole && sizeChanged && !this.placeFocus && !this.shotAdjust && !this.puttAdjust) {
+      this.fitView();
+      this.keepAimInFrame();
+    } else if (this.hole && sizeChanged) this.keepAimInFrame();
     if ((this.shotAdjust || this.puttAdjust) && sizeChanged) this.viewShiftY = -this.adjustInset / 2;
     if (this.tracer) {
       // Size changes refit the hole first. Save that framing, then restore the in-flight green zoom.
       if (sizeChanged || (this.tracer.greenZoom ?? 0) <= 0) this.rememberTracerHoleCam();
       this.syncTracerCamera(this.tracer);
     }
-    this.requestDraw();
+    if (sizeChanged) this.paintNow();
+    else this.requestDraw();
+  }
+
+  private scheduleSizeRetry(): void {
+    if (this.sizeRetries >= 8) return;
+    this.sizeRetries += 1;
+    window.clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => this.resize(), 60 * this.sizeRetries);
   }
 
   settleSize(): void {
@@ -705,8 +809,27 @@ export class HoleMap {
       lng: (tee.lng + this.hole.greenCenter.lng) / 2,
     };
     const tight = Boolean(this.tracer);
-    this.fitPoints(pts, tight ? 0.035 : 0.1);
-    this.anchorFrame(tee, this.pin ?? this.hole.greenCenter, tight ? 0.92 : 0.84, tight ? 0.07 : 0.14);
+    this.fitPoints(pts, tight ? 0.035 : 0.05);
+    this.anchorFrame(tee, this.pin ?? this.hole.greenCenter, tight ? 0.94 : 0.92, tight ? 0.05 : 0.06);
+  }
+
+  private keepAimInFrame(): void {
+    if (!this.hole || this.view !== "hole" || this.fitBounds?.length || this.placeFocus || this.shotAdjust || this.puttAdjust || this.tracer) return;
+    if (this.width < 2 || this.height < 2) return;
+    const points = (this.frameMode === "approach"
+      ? [this.player, this.target, this.pin, this.hole.greenCenter]
+      : [this.player, this.target, this.pin, this.hole.teePoint, this.hole.greenCenter]
+    ).filter((point): point is LatLng => Boolean(point));
+    const padX = 28;
+    const padTop = Math.max(28, this.frameTop + 8);
+    const padBottom = Math.max(28, this.frameBottom + 8);
+    const off = points.some((point) => {
+      const screen = this.toScreen(point);
+      return screen.x < padX || screen.x > this.width - padX || screen.y < padTop || screen.y > this.height - padBottom;
+    });
+    if (!off) return;
+    this.fitShotBounds(points);
+    this.fitted = true;
   }
 
   private fitApproach(): void {
@@ -942,7 +1065,6 @@ export class HoleMap {
 
   private bind(): void {
     const el = this.canvas;
-    const host = el.parentElement ?? el;
     el.addEventListener("pointerdown", (e) => this.onDown(e));
     el.addEventListener("pointermove", (e) => this.onMove(e));
     el.addEventListener("pointerup", (e) => this.onUp(e));
@@ -950,16 +1072,7 @@ export class HoleMap {
     el.addEventListener("lostpointercapture", (e) => this.onPointerGone(e));
     el.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
     el.addEventListener("contextmenu", (e) => e.preventDefault());
-    host.addEventListener("contextmenu", (e) => e.preventDefault());
-    // Touch is handled on the map container in the capture phase so iOS Safari
-    // cannot lose the gesture to canvas pointer-capture quirks.
-    host.addEventListener("touchstart", (e) => this.onTouchStart(e), { capture: true, passive: false });
-    host.addEventListener("touchmove", (e) => this.onTouchMove(e), { capture: true, passive: false });
-    host.addEventListener("touchend", (e) => this.onTouchEnd(e), { capture: true, passive: false });
-    host.addEventListener("touchcancel", (e) => {
-      this.onTouchEnd(e);
-      if (e.touches.length === 0) this.resetInteraction();
-    }, { capture: true, passive: false });
+    this.bindHost();
     window.addEventListener("resize", this.onResume);
     window.addEventListener("orientationchange", this.onResume);
     window.addEventListener("pageshow", this.onResume);
@@ -968,10 +1081,6 @@ export class HoleMap {
     document.addEventListener("visibilitychange", this.onVisibility);
     window.visualViewport?.addEventListener("resize", this.onResume);
     el.addEventListener("touchcancel", this.onBackground);
-    if (host && typeof ResizeObserver !== "undefined") {
-      this.sizeObserver = new ResizeObserver(() => this.onHostResize());
-      this.sizeObserver.observe(host);
-    }
   }
 
   private onResume = (): void => {
@@ -1384,7 +1493,7 @@ export class HoleMap {
         if (shot && shot.id !== this.selectedShotId) this.onShotTap?.(shot.id);
       } else if (this.view === "hole") {
         const shot = this.hitShot(pt);
-        if (shot && this.editShots) this.onShotTap?.(shot.id);
+        if (shot && (this.editShots || this.tapShots)) this.onShotTap?.(shot.id);
         else if (this.scoutTap) {
           this.onHoleTap?.(world, pt);
         } else if (this.greenTapPin && this.hole && pointInPolygon(world, this.hole.greenPolygon)) {
@@ -1469,7 +1578,7 @@ export class HoleMap {
     for (let i = this.holeShots.length - 1; i >= 0; i--) {
       const shot = this.holeShots[i];
       if (shot.putt) continue;
-      if (this.hitShotWithin(pt, shot, 26)) return shot;
+      if (this.hitShotWithin(pt, shot, 38)) return shot;
     }
     return null;
   }
@@ -1617,16 +1726,20 @@ export class HoleMap {
       this.drawSatellite();
       const tracerZoom = this.tracer?.greenZoom ?? 0;
       const holdSharpen = !!this.tracer && tracerZoom > 0 && (tracerZoom < 1 || this.tracerFadePending() || this.tileFadePending);
-      if (this.sharpenPending && this.pointers.size === 0 && !holdSharpen) {
+      if (this.sharpenPending && this.pointers.size === 0 && !holdSharpen && !this.tracer) {
         this.sharpen();
         this.sharpenPending = false;
       }
     }
+    this.mapPills = [];
     if (this.tracer) this.drawTracer();
     else if (this.playbackShots.length) this.drawPlayback();
     else if (this.view === "edit") this.drawCrosshair();
     else if (this.view === "green") this.drawGreenOverlay();
-    else this.drawPlayOverlay();
+    else {
+      this.drawPlayOverlay();
+      this.drawStrategyOverlay();
+    }
     if (this.placeFocus || this.shotAdjust || this.puttAdjust) this.drawCrosshair();
     this.canvas.dataset.placeFocus = this.placeFocus ? "1" : "0";
     this.canvas.dataset.shotAdjust = this.shotAdjust ? "1" : "0";
@@ -1634,14 +1747,12 @@ export class HoleMap {
     const focus = this.focusScreen();
     this.canvas.dataset.crosshair = `${Math.round(focus.x)},${Math.round(focus.y)}`;
     if (this.sightlineHold || this.tracerFadePending() || this.tileFadePending) this.requestDraw();
+    evictLru(this.tiles, TILE_CACHE_LIMIT, (evicted) => this.revokeTile(evicted), this.frameTiles);
   }
 
   private tileZoom(): number {
     const z = Math.round(MERC_Z + Math.log2(Math.max(this.scale, 0.01)));
-    // Green View asks for native z21 whenever the fitted green is close enough that z21 tiles stay sharp.
-    // Replay zoom follows scale so the tile level never snaps ahead of the camera.
-    if (this.view === "green" && this.scale >= 2.2) return MAX_Z;
-    return clamp(z, satelliteProvider.minZoom, MAX_Z);
+    return satelliteTileZoom(this.view, z, satelliteProvider.minZoom, MAX_Z);
   }
 
   private tilePad(): number {
@@ -1734,6 +1845,7 @@ export class HoleMap {
 
   private drawSatellite(): void {
     this.tileFadePending = false;
+    this.frameTiles.clear();
     const z = this.tileZoom();
     const zoom = this.tracer?.greenZoom ?? 0;
     const zooming = !!this.tracer && zoom > 0;
@@ -1791,6 +1903,21 @@ export class HoleMap {
     }
   }
 
+  private gradeTile(img: HTMLImageElement): HTMLCanvasElement {
+    const cached = this.gradedTiles.get(img);
+    if (cached) return cached;
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width || TILE;
+    canvas.height = img.height || TILE;
+    const grade = canvas.getContext("2d");
+    if (grade) {
+      grade.filter = "contrast(1.06) saturate(1.15)";
+      grade.drawImage(img, 0, 0, canvas.width, canvas.height);
+    }
+    this.gradedTiles.set(img, canvas);
+    return canvas;
+  }
+
   private drawImageQuad(
     img: HTMLImageElement,
     p0: { x: number; y: number },
@@ -1798,8 +1925,9 @@ export class HoleMap {
     p3: { x: number; y: number },
   ): void {
     const ctx = this.ctx;
-    const iw = img.width || TILE;
-    const ih = img.height || TILE;
+    const graded = this.gradeTile(img);
+    const iw = graded.width || TILE;
+    const ih = graded.height || TILE;
     const a = (p1.x - p0.x) / iw;
     const b = (p1.y - p0.y) / iw;
     const c = (p3.x - p0.x) / ih;
@@ -1808,7 +1936,7 @@ export class HoleMap {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.setTransform(a * this.dpr, b * this.dpr, c * this.dpr, d * this.dpr, p0.x * this.dpr, p0.y * this.dpr);
-    ctx.drawImage(img, 0, 0, iw, ih);
+    ctx.drawImage(graded, 0, 0, iw, ih);
     ctx.restore();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
@@ -1816,12 +1944,55 @@ export class HoleMap {
   private ensureTile(z: number, x: number, y: number): TileRec {
     const zoom = Math.min(MAX_Z, z);
     const key = `${zoom}/${x}/${y}`;
-    const existing = this.tiles.get(key);
-    if (existing) return existing;
-    const rec: TileRec = { img: null, status: "loading", source: "google", drawZ: zoom, drawX: x, drawY: y, readyAt: 0 };
+    this.frameTiles.add(key);
+    const existing = touchLru(this.tiles, key);
+    if (existing) {
+      this.maybeRetryTile(existing, key, zoom, x, y);
+      return existing;
+    }
+    const rec: TileRec = {
+      img: null,
+      status: "loading",
+      source: "google",
+      drawZ: zoom,
+      drawX: x,
+      drawY: y,
+      readyAt: 0,
+      startedAt: performance.now(),
+      loadGen: 1,
+      retries: 0,
+    };
     this.tiles.set(key, rec);
-    void this.loadTile(zoom, x, y, rec);
+    void this.loadTile(zoom, x, y, rec, key);
     return rec;
+  }
+
+  /** A tile that stays "loading" never paints again until the map is remounted. Retry it. */
+  private maybeRetryTile(rec: TileRec, key: string, z: number, x: number, y: number): void {
+    if (rec.status === "ready" || rec.status === "fallback") return;
+    if (rec.retries >= 2) return;
+    const stale = rec.status === "error" || rec.status === "placeholder" || (rec.status === "loading" && performance.now() - rec.startedAt > 3500);
+    if (!stale) return;
+    this.restartTile(rec, key, z, x, y);
+  }
+
+  private retryIncompleteTiles(): void {
+    for (const [key, rec] of this.tiles) {
+      if (rec.status === "ready" || rec.status === "fallback") continue;
+      rec.retries = 0;
+      const [z, x, y] = key.split("/").map(Number);
+      this.restartTile(rec, key, z, x, y);
+    }
+  }
+
+  private restartTile(rec: TileRec, key: string, z: number, x: number, y: number): void {
+    rec.retries += 1;
+    rec.loadGen += 1;
+    rec.status = "loading";
+    rec.img = null;
+    rec.startedAt = performance.now();
+    this.revokeTile(rec);
+    void this.loadTile(z, x, y, rec, key);
   }
 
   private async fetchTileBlob(url: string): Promise<Blob> {
@@ -1846,12 +2017,23 @@ export class HoleMap {
     rec.objectUrl = undefined;
   }
 
-  private decodeTile(blob: Blob, rec: TileRec, status: TileRec["status"]): void {
+  private decodeTile(blob: Blob, rec: TileRec, status: TileRec["status"], key: string, gen: number): void {
     const img = new Image();
     this.revokeTile(rec);
     const src = URL.createObjectURL(blob);
     rec.objectUrl = src;
-    img.onload = () => {
+    let settled = false;
+    const current = () => this.tiles.get(key) === rec && rec.loadGen === gen;
+    const finish = () => {
+      if (settled || !current()) {
+        if (!current()) URL.revokeObjectURL(src);
+        return;
+      }
+      if (!img.naturalWidth) {
+        fail();
+        return;
+      }
+      settled = true;
       rec.img = img;
       rec.status = status;
       rec.readyAt = performance.now();
@@ -1860,23 +2042,37 @@ export class HoleMap {
       this.requestDraw();
       this.onImagery?.();
     };
-    img.onerror = () => {
+    const fail = () => {
+      if (settled || !current()) return;
+      settled = true;
       rec.status = "error";
+      rec.img = null;
       this.revokeTile(rec);
       this.requestDraw();
     };
+    img.onload = () => {
+      const decoded = typeof img.decode === "function" ? img.decode() : Promise.resolve();
+      void decoded.then(finish).catch(fail);
+    };
+    img.onerror = fail;
     img.src = src;
+    window.setTimeout(() => {
+      if (!settled && current() && rec.status === "loading") fail();
+    }, 4500);
   }
 
-  private async loadTile(z: number, x: number, y: number, rec: TileRec): Promise<void> {
+  private async loadTile(z: number, x: number, y: number, rec: TileRec, key: string): Promise<void> {
+    const gen = rec.loadGen;
+    const current = () => this.tiles.get(key) === rec && rec.loadGen === gen;
     try {
       const blob = await this.fetchTileBlob(satelliteProvider.tileUrl(z, x, y));
+      if (!current()) return;
       if (!isPlaceholderTile(blob.size, satelliteProvider)) {
         rec.source = "google";
         rec.drawZ = z;
         rec.drawX = x;
         rec.drawY = y;
-        this.decodeTile(blob, rec, "ready");
+        this.decodeTile(blob, rec, "ready", key, gen);
         return;
       }
     } catch {
@@ -1888,6 +2084,7 @@ export class HoleMap {
       const ex = x >> shift;
       const ey = y >> shift;
       const blob = await this.fetchTileBlob(fallbackProvider.tileUrl(ez, ex, ey));
+      if (!current()) return;
       if (isPlaceholderTile(blob.size, fallbackProvider)) {
         rec.status = "placeholder";
         this.requestDraw();
@@ -1897,8 +2094,9 @@ export class HoleMap {
       rec.drawZ = ez;
       rec.drawX = ex;
       rec.drawY = ey;
-      this.decodeTile(blob, rec, "fallback");
+      this.decodeTile(blob, rec, "fallback", key, gen);
     } catch {
+      if (!current()) return;
       rec.status = "error";
       this.requestDraw();
     }
@@ -1942,7 +2140,7 @@ export class HoleMap {
     for (const f of this.hole.fairways) this.fillPoly(f.polygon, "#244230", "#2F5940");
     for (const f of this.hole.water) this.fillPoly(f.polygon, "#1E4D7B");
     for (const f of this.hole.bunkers) this.fillPoly(f.polygon, "#C7B892");
-    this.fillPoly(this.hole.greenPolygon, "#2E6B47", "#4ADE80");
+    this.fillPoly(this.hole.greenPolygon, "#2E6B47", "#C6F932");
   }
 
   private fillRings(rings: LatLng[][], fill: string): void {
@@ -1985,14 +2183,146 @@ export class HoleMap {
     ctx.stroke();
   }
 
+  setStrategyOverlay(overlay: StrategyOverlay | null): void {
+    this.strategyOverlay = overlay;
+    this.requestDraw();
+  }
+
+  setCaddieFocus(on: boolean): void {
+    this.caddieFocus = on;
+    this.requestDraw();
+  }
+
+  private drawStrategyOverlay(): void {
+    const overlay = this.strategyOverlay;
+    if (!overlay) return;
+    const ctx = this.ctx;
+    const origin = this.toScreen(overlay.origin);
+    const drawCone = (to: LatLng, color: string, dashed: boolean) => {
+      const end = this.toScreen(to);
+      const dx = end.x - origin.x;
+      const dy = end.y - origin.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = (-dy / len) * 34;
+      const ny = (dx / len) * 34;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(origin.x, origin.y);
+      ctx.lineTo(end.x + nx, end.y + ny);
+      ctx.lineTo(end.x - nx, end.y - ny);
+      ctx.closePath();
+      ctx.fillStyle = dashed ? "rgba(245,183,59,0.16)" : "rgba(198,249,50,0.14)";
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(origin.x, origin.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3.2;
+      ctx.shadowColor = dashed ? "rgba(245,183,59,0.8)" : "rgba(198,249,50,0.85)";
+      ctx.shadowBlur = 10;
+      if (dashed) ctx.setLineDash([6, 5]);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.ellipse(end.x, end.y, 18, 11, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      if (dashed) ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawCone(overlay.safe, "#C6F932", false);
+    drawCone(overlay.attack, "#F5B73B", true);
+    const leaveFrom = this.toScreen(overlay.safe);
+    const pin = this.toScreen(overlay.pin);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(leaveFrom.x, leaveFrom.y);
+    ctx.lineTo(pin.x, pin.y);
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = "rgba(248,250,252,0.7)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+    for (const yards of overlay.carryYards) {
+      ctx.save();
+      ctx.beginPath();
+      for (let deg = 0; deg <= 360; deg += 12) {
+        const point = destination(overlay.origin, deg, yards / 1.0936133);
+        const screen = this.toScreen(point);
+        if (deg === 0) ctx.moveTo(screen.x, screen.y);
+        else ctx.lineTo(screen.x, screen.y);
+      }
+      ctx.strokeStyle = "rgba(248,250,252,0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+    const carry = Math.round(yardsBetween(overlay.origin, overlay.safe));
+    this.drawMapPill(overlay.safe, `${carry} YD CARRY`, "#C6F932", -28);
+    this.drawMapPill(overlay.attack, "⚠ NO MISS RIGHT", "#FF5A6E", 22);
+    if (overlay.throughYards) {
+      const through = destination(overlay.origin, bearingDeg(overlay.origin, overlay.pin), overlay.throughYards / 1.0936133);
+      this.drawMapPill(through, `${overlay.throughYards} YD THROUGH`, "#F8FAFC", -8);
+    }
+    if (overlay.safeClub) {
+      const fwy = overlay.safeFwy == null ? "" : ` · ${overlay.safeFwy}% FWY`;
+      const leave = overlay.safeLeave == null ? "" : ` · ${Math.round(overlay.safeLeave)} YD IN`;
+      this.drawMapPill(overlay.safe, `${overlay.safeClub} · ${carry} YD${fwy}${leave}`, "#C6F932", 28);
+    }
+    if (overlay.attackClub) {
+      const yards = overlay.attackYards == null ? Math.round(yardsBetween(overlay.origin, overlay.attack)) : Math.round(overlay.attackYards);
+      const fwy = overlay.attackFwy == null ? "" : ` · ${overlay.attackFwy}% FWY`;
+      this.drawMapPill(overlay.attack, `${overlay.attackClub} · ${yards} YD${fwy}`, "#F5B73B", -36);
+    }
+  }
+
+  private drawMapPill(at: LatLng, label: string, color: string, dy: number, dx = 0): void {
+    const ctx = this.ctx;
+    const s = this.toScreen(at);
+    ctx.save();
+    ctx.font = "800 11px 'Barlow Condensed', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const w = Math.max(72, ctx.measureText(label).width + 16);
+    const x = Math.min(this.width - w - 8, Math.max(8, s.x - w / 2 + dx));
+    let y = Math.min(this.height - 28, Math.max(8, s.y + dy));
+    for (let step = 0; step < 8; step++) {
+      const hit = this.mapPills.some((pill) => x < pill.x + pill.w + 4 && x + w + 4 > pill.x && y < pill.y + pill.h + 4 && y + 20 + 4 > pill.y);
+      if (!hit) break;
+      y = Math.min(this.height - 28, y + 24);
+    }
+    this.mapPills.push({ x, y, w, h: 20 });
+    ctx.fillStyle = "rgba(13,15,19,0.94)";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    roundRect(ctx, x, y, w, 20, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fillText(label, x + w / 2, y + 10);
+    ctx.restore();
+  }
+
   private drawPlayOverlay(): void {
     if (!this.player || !this.pin || !this.hole) return;
     if (this.pinMode) this.strokePoly(this.hole.greenPolygon, "rgba(245,248,251,0.55)", 1.5);
-    if (this.target) {
+    if (this.caddieFocus && this.pin) {
+      this.drawSolidLine(this.player, this.pin);
+      this.drawArrowHead(this.player, this.pin);
+      this.drawCaddieDispersion(this.pin);
+    } else if (this.target && !this.strategyOverlay) {
       this.drawSightline(this.player, this.target, this.pin);
-      this.drawAimExtension(this.player, this.target);
+      this.drawDistanceArc(this.player, this.target);
       this.drawReticle(this.target, this.dragging === "target");
+      this.drawCarryPills();
       this.markAim(this.target);
+    } else if (this.target && this.strategyOverlay) {
+      this.drawReticle(this.target, this.dragging === "target");
     }
     this.markPin(this.pin);
     this.canvas.dataset.sightline = this.sightlineHold ? "1" : "0";
@@ -2001,6 +2331,30 @@ export class HoleMap {
     this.drawPlayer(this.player);
     this.drawShotMarkers();
     this.drawDragMeter();
+  }
+
+  private drawCaddieDispersion(at: LatLng): void {
+    const ctx = this.ctx;
+    const center = this.toScreen(at);
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(center.x, center.y, 62, 38, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(198,249,50,0.20)";
+    ctx.fill();
+    ctx.strokeStyle = "#C6F932";
+    ctx.lineWidth = 2.2;
+    ctx.shadowColor = "rgba(198,249,50,0.7)";
+    ctx.shadowBlur = 10;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    if (this.hole) {
+      for (const bunker of this.hole.bunkers) {
+        const near = bunker.polygon.some((point) => yardsBetween(point, at) < 42);
+        if (near) this.strokePoly(bunker.polygon, "#FF5A6E", 2);
+      }
+    }
+    ctx.restore();
+    this.drawMapPill(at, "CENTER TARGET · GREEN", "#C6F932", -18, 78);
   }
 
   private relinkLocalShots(): void {
@@ -2030,7 +2384,7 @@ export class HoleMap {
     const shot = this.holeShots.find((item) => item.id === this.dragShotId);
     if (!shot) return;
     const yards = yardsBetween(shot.start, this.pin);
-    const label = yards < 15 ? `${Math.max(1, Math.round(yards * 3))} ft to pin` : `${Math.round(yards)} yd to pin`;
+    const label = yards < 15 ? `${Math.max(1, Math.round(yards * 3))} ft to pin` : `${formatYards(yards, this.units)} ${unitSuffix(this.units)} to pin`;
     const ctx = this.ctx;
     ctx.font = "800 13px -apple-system, sans-serif";
     const w = ctx.measureText(label).width + 16;
@@ -2039,7 +2393,7 @@ export class HoleMap {
     const x = Math.max(pad, Math.min(this.width - w - pad, this.lastPtr.x - w / 2));
     const y = Math.max(pad, Math.min(this.height - h - pad, this.lastPtr.y - 64));
     ctx.fillStyle = "rgba(13,19,26,0.94)";
-    ctx.strokeStyle = "rgba(45,212,191,0.8)";
+    ctx.strokeStyle = "rgba(198,249,50,0.8)";
     ctx.lineWidth = 1.4;
     roundRect(ctx, x, y, w, h, 13);
     ctx.fill();
@@ -2053,7 +2407,7 @@ export class HoleMap {
 
   private drawGreenOverlay(): void {
     if (!this.hole || !this.pin) return;
-    this.strokePoly(this.hole.greenPolygon, "rgba(52,211,153,0.9)", 1.7);
+    this.strokePoly(this.hole.greenPolygon, "rgba(198,249,50,0.95)", 2.2);
     this.drawApronOutline();
     for (const bunker of this.hole.bunkers) this.strokePoly(bunker.polygon, "rgba(232, 214, 170, 0.72)", 1.25);
     if (this.showApproach && this.approachTarget) {
@@ -2121,7 +2475,7 @@ export class HoleMap {
     const ctx = this.ctx;
     ctx.beginPath();
     ctx.arc(s.x, s.y, 11, 0, Math.PI * 2);
-    ctx.fillStyle = "#2DD4BF";
+    ctx.fillStyle = "#C6F932";
     ctx.fill();
     ctx.strokeStyle = "#F5F8FB";
     ctx.lineWidth = selected ? 2.5 : 2;
@@ -2168,7 +2522,7 @@ export class HoleMap {
     const x = s.x + 14;
     const y = s.y - 14;
     ctx.fillStyle = "#111822";
-    ctx.strokeStyle = dragging ? "#2DD4BF" : "rgba(255,255,255,0.16)";
+    ctx.strokeStyle = dragging ? "#C6F932" : "rgba(255,255,255,0.16)";
     ctx.lineWidth = dragging ? 1.6 : 1;
     roundRect(ctx, x, y - 14, w, 28, 8);
     ctx.fill();
@@ -2193,21 +2547,34 @@ export class HoleMap {
     const focus = this.focusScreen();
     const x = focus.x;
     const y = focus.y;
-    ctx.strokeStyle = "#F5F8FB";
-    ctx.lineWidth = 2;
+    const radius = 7;
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetY = 1;
+    const ball = ctx.createRadialGradient(x - 2.2, y - 2.4, 0.8, x, y, radius);
+    ball.addColorStop(0, "#FFFFFF");
+    ball.addColorStop(0.55, "#F3F6F9");
+    ball.addColorStop(1, "#D5DDE6");
     ctx.beginPath();
-    ctx.arc(x, y, 22, 0, Math.PI * 2);
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = ball;
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(12, 18, 24, 0.84)";
     ctx.stroke();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
     ctx.beginPath();
-    ctx.moveTo(x, y - 34);
-    ctx.lineTo(x, y - 24);
-    ctx.moveTo(x, y + 24);
-    ctx.lineTo(x, y + 34);
-    ctx.moveTo(x - 34, y);
-    ctx.lineTo(x - 24, y);
-    ctx.moveTo(x + 24, y);
-    ctx.lineTo(x + 34, y);
-    ctx.stroke();
+    ctx.arc(x - 2.1, y - 2.3, 1.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(118, 130, 144, 0.5)";
+    for (const [dx, dy] of [[1.7, -0.3], [0.3, 1.9], [-1.9, 1.0], [2.1, 1.6], [-0.5, -1.5]] as const) {
+      ctx.beginPath();
+      ctx.arc(x + dx, y + dy, 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   private drawShotArcs(): void {
@@ -2248,7 +2615,7 @@ export class HoleMap {
     ctx.strokeStyle = "rgba(245,248,251,0.95)";
     ctx.lineWidth = 2;
     ctx.stroke();
-    const label = `${yards} yd`;
+    const label = `${formatYards(yards, this.units)} ${unitSuffix(this.units)}`;
     ctx.font = "800 11px -apple-system, sans-serif";
     const w = ctx.measureText(label).width + 12;
     const x = cx - w / 2;
@@ -2284,7 +2651,44 @@ export class HoleMap {
 
   private drawSightline(player: LatLng, target: LatLng, pin: LatLng): void {
     this.drawSolidLine(player, target);
-    this.drawSolidLine(target, pin);
+    this.drawArrowHead(player, target);
+    this.drawDashedLine(target, pin);
+  }
+
+  private drawDashedLine(a: LatLng, b: LatLng): void {
+    const ctx = this.ctx;
+    const p = this.toScreen(a);
+    const q = this.toScreen(b);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(q.x, q.y);
+    ctx.setLineDash([7, 6]);
+    ctx.strokeStyle = "rgba(248,250,252,0.92)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawArrowHead(a: LatLng, b: LatLng): void {
+    const p = this.toScreen(a);
+    const q = this.toScreen(b);
+    const ang = Math.atan2(q.y - p.y, q.x - p.x);
+    const tipX = p.x + (q.x - p.x) * 0.62;
+    const tipY = p.y + (q.y - p.y) * 0.62;
+    const len = 16;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tipX - len * Math.cos(ang - 0.46), tipY - len * Math.sin(ang - 0.46));
+    ctx.lineTo(tipX - len * Math.cos(ang + 0.46), tipY - len * Math.sin(ang + 0.46));
+    ctx.closePath();
+    ctx.fillStyle = "#C6F932";
+    ctx.shadowColor = "rgba(198,249,50,0.95)";
+    ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawSolidLine(a: LatLng, b: LatLng): void {
@@ -2295,38 +2699,80 @@ export class HoleMap {
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
     ctx.lineTo(q.x, q.y);
-    ctx.strokeStyle = hot ? "rgba(45,212,191,0.55)" : "rgba(6,12,16,0.55)";
+    ctx.strokeStyle = hot ? "rgba(198,249,50,0.55)" : "rgba(6,12,16,0.55)";
     ctx.lineWidth = hot ? 6 : 4.2;
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
     ctx.lineTo(q.x, q.y);
-    ctx.strokeStyle = hot ? "#FFFFFF" : "#F5F8FB";
-    ctx.lineWidth = hot ? 3 : 2.1;
+    ctx.strokeStyle = hot ? "#D3FF4D" : "#C6F932";
+    ctx.lineWidth = hot ? 3.6 : 3;
+    ctx.shadowColor = "rgba(198,249,50,0.9)";
+    ctx.shadowBlur = 12;
     ctx.stroke();
+    ctx.shadowBlur = 0;
   }
 
-  private drawAimExtension(player: LatLng, target: LatLng): void {
+  private drawDistanceArc(player: LatLng, target: LatLng): void {
     const p = this.toScreen(player);
     const t = this.toScreen(target);
-    const end = clipRayToRect(t.x, t.y, t.x - p.x, t.y - p.y, this.width, this.height);
-    if (!end) return;
     const ctx = this.ctx;
+    const radius = Math.max(28, Math.hypot(t.x - p.x, t.y - p.y));
+    const angle = Math.atan2(t.y - p.y, t.x - p.x);
+    const start = angle - 0.62;
+    const end = angle + 0.62;
     ctx.beginPath();
-    ctx.moveTo(t.x, t.y);
-    ctx.lineTo(end.x, end.y);
+    ctx.arc(p.x, p.y, radius, start, end);
     ctx.setLineDash([8, 7]);
-    ctx.strokeStyle = "rgba(8, 14, 18, 0.55)";
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(198,249,50,0.96)";
+    ctx.lineWidth = 2.6;
+    ctx.shadowColor = "rgba(198,249,50,0.7)";
+    ctx.shadowBlur = 8;
     ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(t.x, t.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.setLineDash([8, 7]);
-    ctx.strokeStyle = this.sightlineHold ? "#FFFFFF" : "rgba(245,248,251,0.92)";
-    ctx.lineWidth = this.sightlineHold ? 3.1 : 2.25;
-    ctx.stroke();
+    ctx.shadowBlur = 0;
     ctx.setLineDash([]);
+    for (const tick of [start, end]) {
+      ctx.beginPath();
+      ctx.arc(p.x + Math.cos(tick) * radius, p.y + Math.sin(tick) * radius, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#C6F932";
+      ctx.fill();
+    }
+  }
+
+  private drawCarryPills(): void {
+    if (!this.player || !this.hole) return;
+    const marks = this.hole.bunkers
+      .map((bunker) => {
+        const lat = bunker.polygon.reduce((sum, point) => sum + point.lat, 0) / Math.max(1, bunker.polygon.length);
+        const lng = bunker.polygon.reduce((sum, point) => sum + point.lng, 0) / Math.max(1, bunker.polygon.length);
+        return { at: { lat, lng }, yards: Math.round(yardsBetween(this.player!, { lat, lng })) };
+      })
+      .filter((mark) => mark.yards >= 80 && mark.yards <= 320)
+      .sort((a, b) => a.yards - b.yards)
+      .slice(0, 2);
+    const ctx = this.ctx;
+    ctx.font = "800 11px 'Barlow Condensed', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const mark of marks) {
+      const s = this.toScreen(mark.at);
+      const label = String(mark.yards);
+      const w = Math.max(42, ctx.measureText(label).width + 22);
+      const x = s.x - w / 2;
+      const y = s.y - 30;
+      ctx.fillStyle = "rgba(13,15,19,0.94)";
+      ctx.strokeStyle = "rgba(198,249,50,0.75)";
+      ctx.lineWidth = 1;
+      roundRect(ctx, x, y, w, 18, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x + 9, y + 9, 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fill();
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillText(label, s.x + 4, y + 9);
+    }
   }
 
   private drawReticle(target: LatLng, dragging: boolean): void {
@@ -2336,18 +2782,30 @@ export class HoleMap {
       const pulse = this.sightlineHold ? 0.45 + 0.4 * Math.sin(performance.now() / 160) : 0.35;
       ctx.beginPath();
       ctx.arc(s.x, s.y, this.sightlineHold ? 28 : 26, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(245,248,251,${pulse.toFixed(2)})`;
+      ctx.strokeStyle = `rgba(198,249,50,${pulse.toFixed(2)})`;
       ctx.lineWidth = this.sightlineHold ? 3 : 2;
       ctx.stroke();
     }
     ctx.beginPath();
-    ctx.arc(s.x, s.y, 15, 0, Math.PI * 2);
-    ctx.strokeStyle = "#F5F8FB";
-    ctx.lineWidth = 2.5;
+    ctx.arc(s.x, s.y, 16, 0, Math.PI * 2);
+    ctx.strokeStyle = "#C6F932";
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(s.x - 22, s.y);
+    ctx.lineTo(s.x - 8, s.y);
+    ctx.moveTo(s.x + 8, s.y);
+    ctx.lineTo(s.x + 22, s.y);
+    ctx.moveTo(s.x, s.y - 22);
+    ctx.lineTo(s.x, s.y - 8);
+    ctx.moveTo(s.x, s.y + 8);
+    ctx.lineTo(s.x, s.y + 22);
+    ctx.strokeStyle = "#C6F932";
+    ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(s.x, s.y, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = "#F5F8FB";
+    ctx.fillStyle = "#C6F932";
     ctx.fill();
   }
 
@@ -2360,10 +2818,10 @@ export class HoleMap {
       const radius = Math.max(12, Math.hypot(edge.x - s.x, edge.y - s.y));
       ctx.beginPath();
       ctx.arc(s.x, s.y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(45, 212, 191, 0.16)";
+      ctx.fillStyle = "rgba(198, 249, 50, 0.16)";
       ctx.fill();
       ctx.lineWidth = 1.5;
-      ctx.strokeStyle = "rgba(45, 212, 191, 0.7)";
+      ctx.strokeStyle = "rgba(198, 249, 50, 0.7)";
       ctx.stroke();
       this.canvas.dataset.accuracy = String(Math.round(radius));
     }
@@ -2373,7 +2831,7 @@ export class HoleMap {
     ctx.fill();
     ctx.beginPath();
     ctx.arc(s.x, s.y, 8, 0, Math.PI * 2);
-    ctx.fillStyle = "#2DD4BF";
+    ctx.fillStyle = "#C6F932";
     ctx.fill();
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = "#F5F8FB";
@@ -2396,19 +2854,23 @@ export class HoleMap {
     ctx.arc(s.x, s.y, 3.5, 0, Math.PI * 2);
     ctx.fillStyle = "#F5F8FB";
     ctx.fill();
+    ctx.save();
+    ctx.shadowColor = "rgba(198,249,50,0.9)";
+    ctx.shadowBlur = 10;
     ctx.beginPath();
     ctx.moveTo(s.x, s.y);
-    ctx.lineTo(s.x, s.y - 22);
-    ctx.strokeStyle = "#F5F8FB";
-    ctx.lineWidth = 2;
+    ctx.lineTo(s.x, s.y - 26);
+    ctx.strokeStyle = "#C6F932";
+    ctx.lineWidth = 2.4;
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(s.x, s.y - 22);
-    ctx.lineTo(s.x + 12, s.y - 17);
-    ctx.lineTo(s.x, s.y - 12);
+    ctx.moveTo(s.x, s.y - 26);
+    ctx.lineTo(s.x + 14, s.y - 20);
+    ctx.lineTo(s.x, s.y - 14);
     ctx.closePath();
-    ctx.fillStyle = "#FB7185";
+    ctx.fillStyle = "#C6F932";
     ctx.fill();
+    ctx.restore();
   }
 
   private strokePoly(poly: LatLng[], color: string, width: number): void {
@@ -2440,7 +2902,7 @@ export class HoleMap {
     if (overlay > 0 && this.hole) {
       this.ctx.save();
       this.ctx.globalAlpha = overlay;
-      this.strokePoly(this.hole.greenPolygon, "rgba(52,211,153,0.9)", 1.7);
+      this.strokePoly(this.hole.greenPolygon, "rgba(198,249,50,0.9)", 1.7);
       this.drawApronOutline();
       this.ctx.restore();
     }
@@ -2452,9 +2914,13 @@ export class HoleMap {
     }
     tracer.shots.forEach((shot, i) => {
       if (tracer.phase !== "overview" && i < tracer.landed) {
+        this.ctx.save();
+        this.ctx.globalAlpha = i === tracer.landed - 1 ? 0.55 : 0.42;
         this.drawTracerPath(shot, 1, false);
-        this.drawTracerMarker(shot.end, shot.label, shot.putt);
+        this.ctx.globalAlpha = 1;
+        this.drawTracerMarker(shot.end, shot.putt ? shot.label : String(i + 1), shot.putt);
         this.drawTracerYards(shot);
+        this.ctx.restore();
       }
     });
     const active = tracer.shots[tracer.activeIndex];
@@ -2467,7 +2933,7 @@ export class HoleMap {
     if (active && tracer.phase === "held") this.drawOriginDot(active.start);
     if (active && (tracer.phase === "ready" || tracer.phase === "fly")) {
       if (tracer.phase === "ready") this.drawOriginGlow(active.start);
-      this.drawTracerMarker(active.start, active.label, active.putt);
+      this.drawTracerMarker(active.start, active.putt ? active.label : String(tracer.activeIndex + 1), active.putt);
       if (tracer.phase === "fly" && tracer.t > 0) this.drawTracerPath(active, tracer.t, true);
     }
     if (active && tracer.phase === "fly" && tracer.t > 0 && (active.putt || tracer.t >= 1)) {
@@ -2515,9 +2981,17 @@ export class HoleMap {
     ctx.beginPath();
     ctx.moveTo(start.x, start.y);
     ctx.lineTo(ground.gx, ground.gy);
-    ctx.strokeStyle = shot.putt ? "rgba(245,248,251,0.42)" : "rgba(245,248,251,0.38)";
-    ctx.lineWidth = shot.putt ? 1.6 : 2.2;
+    ctx.strokeStyle = shot.putt ? "rgba(245,248,251,0.42)" : "rgba(4,7,10,0.42)";
+    ctx.lineWidth = shot.putt ? 1.6 : 4.6;
     ctx.stroke();
+    if (!shot.putt) {
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(ground.gx, ground.gy);
+      ctx.strokeStyle = "rgba(4,7,10,0.22)";
+      ctx.lineWidth = 9;
+      ctx.stroke();
+    }
     if (!shot.putt) {
       ctx.beginPath();
       ctx.arc(ground.gx, ground.gy, 3.2, 0, Math.PI * 2);
@@ -2536,11 +3010,11 @@ export class HoleMap {
     const gradientOk = [start.x, start.y, ground.gx, ground.gy].every((n) => Number.isFinite(n));
     if (gold && gradientOk) {
       const glow = ctx.createLinearGradient(start.x, start.y, ground.gx, ground.gy);
-      glow.addColorStop(0, "rgba(45,212,191,0.55)");
+      glow.addColorStop(0, "rgba(198,249,50,0.55)");
       glow.addColorStop(1, "rgba(245,183,59,0.62)");
       ctx.strokeStyle = glow;
     } else {
-      ctx.strokeStyle = "rgba(45,212,191,0.38)";
+      ctx.strokeStyle = "rgba(198,249,50,0.38)";
     }
     ctx.lineWidth = shot.putt ? 4 : 7;
     ctx.lineCap = "round";
@@ -2553,26 +3027,29 @@ export class HoleMap {
     }
     if (gold && gradientOk) {
       const core = ctx.createLinearGradient(start.x, start.y, ground.gx, ground.gy);
-      core.addColorStop(0, "#2DD4BF");
+      core.addColorStop(0, "#C6F932");
       core.addColorStop(1, "#F5B73B");
       ctx.strokeStyle = core;
     } else {
-      ctx.strokeStyle = flying ? "#F5F8FB" : "rgba(245,248,251,0.92)";
+      ctx.strokeStyle = flying ? "#C6F932" : "rgba(198,249,50,0.92)";
     }
-    ctx.lineWidth = shot.putt ? 2 : 2.6;
+    ctx.lineWidth = shot.putt ? 2.4 : 3.4;
+    ctx.shadowColor = "rgba(198,249,50,0.85)";
+    ctx.shadowBlur = flying ? 12 : 6;
     ctx.stroke();
+    ctx.shadowBlur = 0;
     if (flying) {
       const ball = this.tracerPoint(shot, t);
       ctx.beginPath();
       ctx.arc(ball.x, ball.y, shot.putt ? 4.2 : 5.4, 0, Math.PI * 2);
       ctx.fillStyle = "#FFFFFF";
-      ctx.shadowColor = "rgba(45,212,191,0.95)";
+      ctx.shadowColor = "rgba(198,249,50,0.95)";
       ctx.shadowBlur = 12;
       ctx.fill();
       ctx.shadowBlur = 0;
       ctx.beginPath();
       ctx.arc(ball.x, ball.y, shot.putt ? 4.2 : 5.4, 0, Math.PI * 2);
-      ctx.strokeStyle = "#2DD4BF";
+      ctx.strokeStyle = "#C6F932";
       ctx.lineWidth = 1.4;
       ctx.stroke();
     }
@@ -2586,29 +3063,32 @@ export class HoleMap {
       ctx.arc(s.x, s.y, 8, 0, Math.PI * 2);
       ctx.fillStyle = "#FFFFFF";
       ctx.fill();
-      ctx.strokeStyle = "#2DD4BF";
+      ctx.strokeStyle = "#C6F932";
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.fillStyle = "#0D131A";
-      ctx.font = "800 9px -apple-system, sans-serif";
+      ctx.fillStyle = "#0A0B0D";
+      ctx.font = "800 9px 'Barlow Condensed', sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(label, s.x, s.y + 0.5);
       return;
     }
-    ctx.font = "800 12px -apple-system, sans-serif";
-    const w = Math.max(30, ctx.measureText(label).width + 14);
-    const h = 22;
-    roundRect(ctx, s.x - w / 2, s.y - h / 2, w, h, 11);
-    ctx.fillStyle = "#FFFFFF";
+    const n = label.replace(/\D/g, "") || label;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 15, 0, Math.PI * 2);
+    ctx.fillStyle = "#C6F932";
+    ctx.shadowColor = "rgba(198,249,50,0.85)";
+    ctx.shadowBlur = 12;
     ctx.fill();
-    ctx.strokeStyle = "rgba(6,12,16,0.45)";
-    ctx.lineWidth = 1.6;
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0A0B0D";
     ctx.stroke();
-    ctx.fillStyle = "#0D131A";
+    ctx.fillStyle = "#0A0B0D";
+    ctx.font = "800 15px 'Barlow Condensed', sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, s.x, s.y + 0.5);
+    ctx.fillText(n, s.x, s.y + 0.5);
   }
 
   private drawTracerYards(shot: TracerShot): void {
@@ -2654,7 +3134,7 @@ export class HoleMap {
     const ctx = this.ctx;
     ctx.beginPath();
     ctx.arc(s.x, s.y, 8, 0, Math.PI * 2);
-    ctx.fillStyle = "#2DD4BF";
+    ctx.fillStyle = "#C6F932";
     ctx.fill();
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = "#F5F8FB";
@@ -2666,11 +3146,11 @@ export class HoleMap {
     const ctx = this.ctx;
     ctx.beginPath();
     ctx.arc(s.x, s.y, 22, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(45, 212, 191, 0.22)";
+    ctx.fillStyle = "rgba(198, 249, 50, 0.22)";
     ctx.fill();
     ctx.beginPath();
     ctx.arc(s.x, s.y, 16, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(45, 212, 191, 0.85)";
+    ctx.strokeStyle = "rgba(198, 249, 50, 0.85)";
     ctx.lineWidth = 2;
     ctx.stroke();
   }
@@ -2681,7 +3161,7 @@ export class HoleMap {
     const r = 8 + pulse * 18;
     ctx.beginPath();
     ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(45,212,191,${(1 - pulse) * 0.85})`;
+    ctx.strokeStyle = `rgba(198,249,50,${(1 - pulse) * 0.85})`;
     ctx.lineWidth = 2;
     ctx.stroke();
   }
@@ -2694,7 +3174,13 @@ export class HoleMap {
       const local = clamp(prog - i, 0, 1);
       if (local <= 0) return;
       this.drawArc(shot.start, shot.end, local, i === 1);
-      if (local >= 1) this.drawNode({ ...shot, start: shot.end }, shot.index || i + 1);
+      if (local >= 1) this.drawReplayNode(shot.end, shot.index || i + 1);
+      else if (local > 0.08) {
+        this.drawReplayNode({
+          lat: shot.start.lat + (shot.end.lat - shot.start.lat) * local,
+          lng: shot.start.lng + (shot.end.lng - shot.start.lng) * local,
+        }, shot.index || i + 1);
+      }
     });
     if (this.player) this.drawPlayer(shots[0]?.start ?? this.player);
     if (this.pin) this.drawPin(this.pin, false);
@@ -2720,9 +3206,26 @@ export class HoleMap {
       const y = (1 - u) * (1 - u) * p.y + 2 * (1 - u) * u * cy + u * u * q.y;
       ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = leak ? "#FB7185" : "#F5B73B";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = leak ? "#FF5A6E" : "#C6F932";
+    ctx.lineWidth = 3;
+    ctx.shadowColor = leak ? "rgba(255,90,110,0.7)" : "rgba(198,249,50,0.85)";
+    ctx.shadowBlur = 10;
     ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  private drawReplayNode(at: LatLng, n: number): void {
+    const s = this.toScreen(at);
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 11, 0, Math.PI * 2);
+    ctx.fillStyle = "#C6F932";
+    ctx.fill();
+    ctx.fillStyle = "#0A0B0D";
+    ctx.font = "800 12px 'Barlow Condensed', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(n), s.x, s.y + 0.5);
   }
 
   private drawApronOutline(): void {
@@ -2753,7 +3256,7 @@ export class HoleMap {
     ctx.moveTo(x0, y0);
     ctx.lineTo(t.x, t.y);
     ctx.setLineDash([7, 6]);
-    ctx.strokeStyle = this.sightlineHold ? "#5EEAD4" : "#2DD4BF";
+    ctx.strokeStyle = this.sightlineHold ? "#D3FF4D" : "#C6F932";
     ctx.lineWidth = this.sightlineHold ? 3.2 : 2;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -2763,7 +3266,7 @@ export class HoleMap {
     if (!this.player || !this.pin) return;
     const yards = yardsBetween(this.player, target);
     const toPinFt = Math.max(1, Math.round(yardsBetween(target, this.pin) * 3));
-    const main = yards < 15 ? `${Math.max(1, Math.round(yards * 3))} ft` : `${Math.round(yards)} yd`;
+    const main = yards < 15 ? `${Math.max(1, Math.round(yards * 3))} ft` : `${formatYards(yards, this.units)} ${unitSuffix(this.units)}`;
     const sub = `${toPinFt} ft to pin`;
     const s = this.toScreen(target);
     const ctx = this.ctx;
@@ -2772,7 +3275,7 @@ export class HoleMap {
     const x = Math.min(this.width - w - 8, Math.max(8, s.x + 18));
     const y = Math.min(this.height - 52, Math.max(this.frameTop + 8, s.y - 40));
     ctx.fillStyle = "rgba(17,24,34,0.92)";
-    ctx.strokeStyle = "rgba(45,212,191,0.7)";
+    ctx.strokeStyle = "rgba(198,249,50,0.7)";
     ctx.lineWidth = 1;
     roundRect(ctx, x, y, w, 36, 10);
     ctx.fill();
@@ -2806,18 +3309,18 @@ export class HoleMap {
       const pulse = this.sightlineHold ? 0.5 + 0.4 * Math.sin(performance.now() / 160) : 0.4;
       ctx.beginPath();
       ctx.arc(s.x, s.y, 26, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(45,212,191,${pulse.toFixed(2)})`;
+      ctx.strokeStyle = `rgba(198,249,50,${pulse.toFixed(2)})`;
       ctx.lineWidth = this.sightlineHold ? 3 : 2;
       ctx.stroke();
     }
     ctx.beginPath();
     ctx.arc(s.x, s.y, 16, 0, Math.PI * 2);
-    ctx.strokeStyle = this.sightlineHold ? "#5EEAD4" : "#2DD4BF";
+    ctx.strokeStyle = this.sightlineHold ? "#D3FF4D" : "#C6F932";
     ctx.lineWidth = this.sightlineHold ? 3.2 : 2.5;
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(s.x, s.y, 3.4, 0, Math.PI * 2);
-    ctx.fillStyle = "#2DD4BF";
+    ctx.fillStyle = "#C6F932";
     ctx.fill();
   }
 
@@ -2831,7 +3334,7 @@ export class HoleMap {
     const h = 22;
     if (selected) {
       roundRect(ctx, s.x - w / 2 - 5, s.y - h / 2 - 5, w + 10, h + 10, 12);
-      ctx.strokeStyle = "#2DD4BF";
+      ctx.strokeStyle = "#C6F932";
       ctx.lineWidth = 3;
       ctx.stroke();
     }
@@ -2844,10 +3347,10 @@ export class HoleMap {
     ctx.fill();
     ctx.restore();
     roundRect(ctx, s.x - w / 2, s.y - h / 2, w, h, 11);
-    ctx.strokeStyle = "#0D131A";
+    ctx.strokeStyle = "#0A0B0D";
     ctx.lineWidth = 2;
     ctx.stroke();
-    ctx.fillStyle = "#0D131A";
+    ctx.fillStyle = "#0A0B0D";
     ctx.font = "800 12px -apple-system, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -2858,9 +3361,9 @@ export class HoleMap {
       const by = s.y - 12;
       ctx.beginPath();
       ctx.arc(bx, by, 8, 0, Math.PI * 2);
-      ctx.fillStyle = "#FB7185";
+      ctx.fillStyle = "#FF5A6E";
       ctx.fill();
-      ctx.fillStyle = "#0D131A";
+      ctx.fillStyle = "#0A0B0D";
       ctx.font = "800 9px -apple-system, sans-serif";
       ctx.fillText(`+${pen}`, bx, by + 0.5);
     }

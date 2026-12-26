@@ -74,6 +74,7 @@ const DISPLAY: Record<string, string> = {
   "reserve-spanos-park": "The Reserve at Spanos Park",
   "micke-grove": "Micke Grove Golf Links",
   "swenson-park": "Swenson Park Championship 18",
+  "pala-mesa": "Pala Mesa Resort",
 };
 
 function latLng(p: Pair): LatLng {
@@ -310,6 +311,8 @@ export function teeShortName(tee: TeeSet): string {
   if (tee.id === "red") return "Red";
   if (tee.id === "black") return "Black";
   if (tee.id === "bronze") return "Bronze";
+  if (tee.id === "silver") return "Silver";
+  if (tee.id === "tournament") return "Tourn";
   return tee.name;
 }
 
@@ -324,6 +327,8 @@ export function teeDotColor(tee: TeeSet): string {
     black: "#111827",
     burgundy: "#9F1239",
     bronze: "#B45309",
+    silver: "#C5CED6",
+    tournament: "#111827",
   };
   return map[tee.color] ?? map[tee.id] ?? "#8FA3B8";
 }

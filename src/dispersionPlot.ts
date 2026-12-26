@@ -194,7 +194,7 @@ export function spreadFairwayDots(
     y: yFor(dot.yards),
   }));
 
-  for (const side of ["fairway"] as const) {
+  for (const side of ["fairway", "left", "right"] as const) {
     const lane = marks.filter((mark) => mark.side === side);
     const bounds = fairwayLaneBounds(side, layout);
     const order = [...lane].sort((a, b) => a.y - b.y || a.hole - b.hole || a.index - b.index);
@@ -316,6 +316,26 @@ export function lagDotPx(dot: { x: number; y: number }, layout: LagPlotLayout): 
   return {
     x: layout.cx + dot.x * layout.ftPx,
     y: layout.cy - dot.y * layout.ftPx,
+  };
+}
+
+function lagSeed(hole: number, feet: number, leaveFt: number, index: number): number {
+  const raw = Math.sin(hole * 12.9898 + feet * 78.233 + leaveFt * 37.719 + index * 19.191) * 43758.5453;
+  return raw - Math.floor(raw);
+}
+
+/** Keep a real leave bearing. A leave with no compass angle sits on its distance ring at a stable seeded angle. */
+export function lagLeaveChartPoint(
+  dot: { hole?: number; feet: number; leaveFt: number; x: number; y: number; made: boolean },
+  index: number,
+): { x: number; y: number } {
+  if (dot.made || dot.leaveFt <= 0.05) return { x: 0, y: 0 };
+  const compass = Math.hypot(dot.x, dot.y);
+  if (compass >= 0.35) return { x: dot.x, y: dot.y };
+  const angle = lagSeed(dot.hole ?? 0, dot.feet, dot.leaveFt, index) * Math.PI * 2;
+  return {
+    x: Math.cos(angle) * dot.leaveFt,
+    y: Math.sin(angle) * dot.leaveFt,
   };
 }
 

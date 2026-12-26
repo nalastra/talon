@@ -342,6 +342,17 @@ export function unitSuffix(units: "yards" | "meters"): string {
   return units === "meters" ? "m" : "yd";
 }
 
+export function formatDistance(yards: number, units: "yards" | "meters"): string {
+  return `${formatYards(yards, units)} ${unitSuffix(units)}`;
+}
+
+/** A phone fix at 0,0 or far from the course is not a player position. */
+export function fixNearCourse(fix: { lat: number; lng: number }, center: { lat: number; lng: number }, maxYards = 20000): boolean {
+  if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return false;
+  if (Math.abs(fix.lat) < 0.01 && Math.abs(fix.lng) < 0.01) return false;
+  return yardsBetween(fix, center) <= maxYards;
+}
+
 /** Along-track wind. Positive headwind hurts and plays longer; negative tailwind helps and plays shorter. */
 export function windHeadMph(
   shotBearingDeg: number,

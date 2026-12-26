@@ -2,7 +2,7 @@ import { satelliteProvider } from "./map/tileProvider";
 import type { CourseData } from "./types";
 
 export const TILE_CACHE = "ace-golf-sat-v1";
-export const SHELL_CACHE = "rangefinder-shell-v27";
+export const SHELL_CACHE = "rangefinder-shell-v42";
 
 export interface CacheStatus {
   coursesCached: number;
@@ -24,7 +24,7 @@ let status: CacheStatus = {
   bytes: 0,
   ready: false,
   running: false,
-  message: "Satellite not cached",
+  message: "Offline course geometry",
 };
 
 export function tileUrl(z: number, x: number, y: number): string {
@@ -85,57 +85,29 @@ export function getCacheStatus(): CacheStatus {
 }
 
 export async function refreshCacheStatus(courses: CourseData[]): Promise<CacheStatus> {
-  const tiles = allPackTiles(courses);
-  status.tilesTotal = tiles.length;
-  if (!("caches" in window)) {
-    status.message = "Cache Storage unavailable";
-    emit();
-    return status;
-  }
-  const cache = await caches.open(TILE_CACHE);
-  let hit = 0;
-  let bytes = 0;
-  const courseHits = courses.map(() => 0);
-  const courseTotals = courses.map((c) => {
-    let n = 0;
-    for (const z of [16, 17, 18, 19]) n += tilesForCourse(c, z).length;
-    return n;
-  });
-  // Sample membership by checking keys; full scan of 2500 is fine.
-  const keys = await cache.keys();
-  const have = new Set(keys.map((r) => r.url));
-  for (const t of tiles) {
-    const url = tileUrl(t.z, t.x, t.y);
-    if (have.has(url)) {
-      hit++;
-      bytes += 18000;
+  const online = typeof navigator === "undefined" ? true : navigator.onLine;
+  let geometryReady = courses.length > 0;
+  if ("caches" in window) {
+    try {
+      const cache = await caches.open(SHELL_CACHE);
+      const hit = await cache.match("./courses_data.json");
+      geometryReady = Boolean(hit) || courses.length > 0;
+    } catch {
+      geometryReady = courses.length > 0;
     }
   }
-  for (let i = 0; i < courses.length; i++) {
-    let cHit = 0;
-    for (const z of [16, 17, 18, 19]) {
-      for (const t of tilesForCourse(courses[i], z)) {
-        if (have.has(tileUrl(t.z, t.x, t.y))) cHit++;
-      }
-    }
-    courseHits[i] = cHit;
-  }
-  const coursesCached = courseHits.filter((h, i) => h >= courseTotals[i] * 0.92).length;
   status = {
-    coursesCached,
-    tilesCached: hit,
-    tilesTotal: tiles.length,
-    bytes,
-    ready: coursesCached === courses.length && courses.length > 0,
+    coursesCached: geometryReady ? courses.length : 0,
+    tilesCached: 0,
+    tilesTotal: 0,
+    bytes: 0,
+    ready: geometryReady,
     running: status.running,
-    message:
-      coursesCached === courses.length
-        ? "Offline Satellite Ready"
-        : hit > 0
-          ? `Caching ${hit}/${tiles.length} tiles`
-          : courses.length === 1
-          ? "Download this course for offline satellite"
-          : "Download courses for offline satellite",
+    message: geometryReady
+      ? online
+        ? "Offline course geometry · live satellite"
+        : "Offline course geometry · satellite needs signal"
+      : "Tap to cache this course",
   };
   emit();
   return status;
@@ -147,37 +119,23 @@ export async function precacheCourses(
 ): Promise<void> {
   if (status.running) return;
   status.running = true;
-  status.message = "Downloading satellite tiles…";
+  status.message = "Caching course geometry…";
   emit();
-  const tiles = allPackTiles(courses);
-  const cache = await caches.open(TILE_CACHE);
-  let done = 0;
-  const concurrency = 8;
-  let idx = 0;
-  async function worker(): Promise<void> {
-    while (idx < tiles.length) {
-      const t = tiles[idx++];
-      const url = tileUrl(t.z, t.x, t.y);
-      const existing = await cache.match(url);
-      if (!existing) {
-        try {
-          const res = await fetch(url, { mode: "cors", cache: "reload" });
-          if (res.ok) await cache.put(url, res.clone());
-        } catch {
-          // leave missing; vector fallback covers dead zones
-        }
+  const urls = ["./courses_data.json", "./index.html", "./manifest.webmanifest"];
+  if ("caches" in window) {
+    const cache = await caches.open(SHELL_CACHE);
+    let done = 0;
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, { cache: "reload" });
+        if (res.ok) await cache.put(url, res.clone());
+      } catch {
+        // Bundled geometry still loads from the app shell when the network is down.
       }
-      done++;
-      if (done % 12 === 0 || done === tiles.length) {
-        status.tilesCached = done;
-        status.tilesTotal = tiles.length;
-        status.message = `Caching satellite ${done}/${tiles.length}`;
-        onProgress?.(done, tiles.length);
-        emit();
-      }
+      done += 1;
+      onProgress?.(done, urls.length);
     }
   }
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
   status.running = false;
   await refreshCacheStatus(courses);
 }

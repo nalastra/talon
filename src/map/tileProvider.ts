@@ -24,7 +24,7 @@ export const esriWorldImagery: TileProvider = {
 export const googleSatellite: TileProvider = {
   id: "google-satellite",
   attribution: "Google · OSM",
-  maxNativeZoom: 21,
+  maxNativeZoom: 22,
   minZoom: 16,
   placeholderMaxBytes: 1200,
   tileUrl(z, x, y) {
@@ -34,7 +34,7 @@ export const googleSatellite: TileProvider = {
   },
 };
 
-/** Active imagery provider. Google z20–21 is primary; Esri z19 is the per-tile fallback. */
+/** Active imagery provider. Google z20 hole view and z22 green view; Esri z19 is the per-tile fallback. */
 export const satelliteProvider: TileProvider = googleSatellite;
 export const fallbackProvider: TileProvider = esriWorldImagery;
 

@@ -190,11 +190,11 @@ describe("Talon V1.8.5 sample round", () => {
   const par = round.holes.reduce((sum, hole) => sum + hole.par, 0);
 
   it("replaces older sample rounds with a realistic blue-tee round", () => {
-    assert.equal(round.id, "sample-reserve-blue-v5");
+    assert.equal(round.id, "sample-reserve-blue-v6");
     assert.equal(round.sample, true);
     assert.equal(round.teeId, "blue");
-    assert.match(readFileSync("src/app.ts", "utf8"), /sample-reserve-blue-v5/);
-    assert.doesNotMatch(readFileSync("src/app.ts", "utf8"), /sample-reserve-blue-v4/);
+    assert.match(readFileSync("src/app.ts", "utf8"), /sample-reserve-blue-v6/);
+    assert.doesNotMatch(readFileSync("src/app.ts", "utf8"), /sample-reserve-blue-v5/);
     assert.ok(score >= 80 && score <= 86, `score ${score} par ${par} to-par ${score - par}`);
     assert.ok(analytics.fwy.pct < 75, `FIR ${analytics.fwy.pct}`);
     assert.ok(analytics.fwy.pct >= 45 && analytics.fwy.pct <= 55, `FIR ${analytics.fwy.pct} ${analytics.fwy.hits}/${analytics.fwy.holes}`);
@@ -246,7 +246,7 @@ describe("Talon V1.8.5 scout review fixes", () => {
 
 describe("Talon V1.8.5 shell", () => {
   it("bumps the service worker shell cache to v18", () => {
-    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v27/);
-    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v27/);
+    assert.match(readFileSync("public/sw.js", "utf8"), /rangefinder-shell-v42/);
+    assert.match(readFileSync("src/offline.ts", "utf8"), /rangefinder-shell-v42/);
   });
 });

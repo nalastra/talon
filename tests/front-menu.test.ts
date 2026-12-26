@@ -95,8 +95,10 @@ describe("front menu golfer stats", () => {
     assert.doesNotMatch(app, /Offline maps · tap to cache this course/);
     assert.doesNotMatch(app, /EXAMPLE DATA/);
     assert.doesNotMatch(app, /SG vs Goal/);
-    assert.match(css, /\.setup-screen \.brand h1 \{ font-size: 32px;/);
+    assert.match(css, /\.setup-screen \.brand h1 \{ margin: 0; font-size: 32px;/);
+    assert.match(app, /brandWordmarkHtml/);
+    assert.match(css, /\.setup-screen \.brand-wordmark/);
     assert.match(css, /\.setup-screen \.brand-mark \{ width: 80px; height: 80px;/);
-    assert.match(css, /\.green-icon \{[\s\S]*top: 318px;/);
+    assert.match(css, /\.green-icon \{[\s\S]*top: 176px;/);
   });
 });

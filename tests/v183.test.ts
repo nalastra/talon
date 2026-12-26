@@ -54,21 +54,21 @@ describe("V1.8.3 release-gate fixes", () => {
   });
 
   it("F2 expands the scout sheet for an edited pin and resets it when leaving", () => {
-    assert.match(app, /scoutMenu != null \|\| scoutComposer === "pin"/);
+    assert.match(app, /scoutMenu != null/);
     const select = app.match(/function selectScoutPin\(id: string\): void \{[\s\S]*?\n\}/);
     assert.ok(select);
     assert.match(select[0], /scoutEditId = id/);
     assert.doesNotMatch(select[0], /scoutComposer = "pin"/);
     const note = app.match(/function openScoutPinNote\(id: string\): void \{[\s\S]*?\n\}/);
     assert.ok(note);
-    assert.match(note[0], /scoutSheet = "up"/);
-    assert.match(note[0], /applyScoutSheet\(\)/);
+    assert.match(note[0], /scoutPinMenu = true/);
+    assert.match(note[0], /paintMapOverlays\(\)/);
     const open = app.match(/function openScoutBook\(id: string\): void \{[\s\S]*?\n\}/);
     assert.ok(open);
     assert.match(open[0], /scoutSheet = "auto"/);
     const exit = app.match(/\[data-act=exit-scout\][\s\S]*?\n  \}\);/);
     assert.ok(exit);
-    assert.match(exit[0], /scoutSheet = "auto"/);
+    assert.match(app, /function leaveScoutBook\(\): void \{[\s\S]*scoutSheet = "auto"/);
   });
 
   it("F3 sizes the scout sheet from one visible height", () => {

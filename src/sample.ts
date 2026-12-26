@@ -168,7 +168,7 @@ function addPutts(shots: Shot[], holeNo: number, pin: LatLng, start: LatLng, pla
     shots.push(makeShot(holeNo, index0, start, pin, pin, "Pt", "green", "green", true, Math.max(2, yardsBetween(start, pin) * 3)));
     return;
   }
-  const leave = onGreen(hole, course, pin, bearing + 140, plan.leaveFt);
+  const leave = onGreen(hole, course, pin, bearing + 40 + holeNo * 47, plan.leaveFt);
   shots.push(makeShot(holeNo, index0, start, leave, pin, "Pt", "green", "green", true, Math.max(2, yardsBetween(start, pin) * 3)));
   if (plan.putts === 2) {
     shots.push(makeShot(holeNo, index0 + 1, leave, pin, pin, "Pt", "green", "green", true, Math.max(1, yardsBetween(leave, pin) * 3)));
@@ -240,7 +240,7 @@ export function buildSampleRound(courses: CourseData[]): Round {
   });
 
   return {
-    id: "sample-reserve-blue-v5",
+    id: "sample-reserve-blue-v6",
     courseId: course.id,
     teeId: tee.id,
     mode: "demo",
