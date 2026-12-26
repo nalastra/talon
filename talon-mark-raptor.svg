@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><!-- unified T -->
+<path d="M20 66
+ L42 40
+ L150 34
+ L186 52
+ L168 64
+ L146 52
+ L120 50
+ L120 138
+ L100 156
+ L80 138
+ L80 52
+ L54 58
+ L38 82
+ L26 74
+ Z" fill="#F8FAFC"/>
+<!-- top highlight -->
+<path d="M42 40 L150 34 L186 52 L168 64 L146 52 L54 58 L38 82 L26 74 L20 66 Z" fill="#FFFFFF"/>
+<!-- stem shade -->
+<path d="M100 52 L120 50 L120 138 L100 156 Z" fill="#C9D1DC"/>
+<!-- volt wing edge -->
+<polygon points="150,34 186,52 168,64 156,46" fill="#C6F932"/>
+<!-- small volt node nested in stem foot -->
+<polygon points="100,156 108,164 100,172 92,164" fill="#C6F932"/></svg>

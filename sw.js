@@ -1,4 +1,4 @@
-const SHELL = "rangefinder-shell-v41";
+const SHELL = "rangefinder-shell-v42";
 const TILES = "ace-golf-sat-v1";
 const SHELL_URLS = [
   "./",
@@ -9,8 +9,20 @@ const SHELL_URLS = [
   "./talon-icon-180.png",
   "./talon-icon-192.png",
   "./talon-icon-512.png",
-  "./talon-mark-tight.png",
+  "./talon-icon-1024.png",
+  "./talon-mark-apex.svg",
+  "./talon-mark-apex.png",
+  "./talon-mark-raptor.svg",
   "./talon-lockup-512.png",
+  "./fonts/barlow-condensed-600.ttf",
+  "./fonts/barlow-condensed-700.ttf",
+  "./fonts/barlow-condensed-800.ttf",
+  "./fonts/plus-jakarta-500.ttf",
+  "./fonts/plus-jakarta-600.ttf",
+  "./fonts/plus-jakarta-700.ttf",
+  "./fonts/plus-jakarta-800.ttf",
+  "./fonts/jetbrains-mono-600.ttf",
+  "./fonts/jetbrains-mono-700.ttf",
 ];
 
 self.addEventListener("install", (event) => {
@@ -31,10 +43,19 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+const TILE_CACHE_LIMIT = 500;
+
 function isTile(url) {
-  const google = /^mt[0-3]\.google\.com$/.test(url.hostname) && url.pathname === "/vt";
+  const google = /^mt[0-3]\.google\.com$/.test(url.hostname) && (url.pathname === "/vt" || url.pathname.startsWith("/vt/"));
   const esri = url.hostname === "server.arcgisonline.com" && url.pathname.includes("/World_Imagery/");
   return google || esri;
+}
+
+async function trimTileCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= TILE_CACHE_LIMIT) return;
+  const extra = keys.length - TILE_CACHE_LIMIT;
+  for (let i = 0; i < extra; i++) await cache.delete(keys[i]);
 }
 
 self.addEventListener("fetch", (event) => {
@@ -59,9 +80,16 @@ async function cacheFirstTile(req) {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
-    const res = await fetch(req, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (res.ok) cache.put(req, res.clone());
+    let res;
+    try {
+      res = await fetch(req, { signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.ok) {
+      await cache.put(req, res.clone());
+      await trimTileCache(cache);
+    }
     return res;
   } catch (err) {
     if (hit) return hit;
