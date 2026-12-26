@@ -1,4 +1,4 @@
-const SHELL = "rangefinder-shell-v42";
+const SHELL = "rangefinder-shell-v45";
 const TILES = "ace-golf-sat-v1";
 const SHELL_URLS = [
   "./",
@@ -73,19 +73,31 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+async function fetchTileNetwork(req) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const res = await fetch(req, { signal: ctrl.signal });
+      if (res.ok || res.status === 404) return res;
+      lastError = res;
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (lastError && typeof lastError.status === "number") return lastError;
+  throw lastError || new Error("tile");
+}
+
 async function cacheFirstTile(req) {
   const cache = await caches.open(TILES);
   const hit = await cache.match(req);
   if (hit) return hit;
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2500);
-    let res;
-    try {
-      res = await fetch(req, { signal: ctrl.signal });
-    } finally {
-      clearTimeout(timer);
-    }
+    const res = await fetchTileNetwork(req);
     if (res.ok) {
       await cache.put(req, res.clone());
       await trimTileCache(cache);
